@@ -34,11 +34,9 @@ Human Action is the one column for everything that needs a person: a blocker, a 
 
 1. **Planning** starts when the Planner is assigned. A human signs off before work can begin.
 2. **Every other agent waits for an explicit Start**, where a human picks the agent and what it may do.
-3. **Code** must build before the Coder can finish; a failed build goes back to the same run. It then goes to Human Action for PR review, then to Testing once approved or merged. With auto-complete it is merged and goes straight to Testing.
+3. **Code** must build before the Coder can finish; a failed build goes back to the same run. It then goes to Human Action for PR review, then to Testing once approved or merged. With auto-complete it is merged and goes straight to Testing. How branches are used is up to each project and written in its board context; the default is a branch per task and a PR.
 4. **Code tests** run in a temporary checkout of the task's own branch, or in the linked folder if there is none. They always end in Human Action, pass or fail.
 5. **Documents** go to Human Action for sign-off. Verification passes them to Done; a failure goes back to the producer once, with the remarks, then to Human Action.
-
-The git flow adapts to the linked folder: direct edits without git, a commit on a branch without a remote, otherwise a PR. The agent is only told to do what the folder supports.
 
 ## Cost
 

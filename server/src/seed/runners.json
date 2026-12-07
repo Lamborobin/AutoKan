@@ -16,7 +16,7 @@
       "label": "Coder",
       "description": "Implements code that satisfies an approved task, inside the board's own linked folder. Defaults to human action on hindrance.",
       "color": "#ec4899",
-      "actions": ["git_push", "pr_create", "pr_merge"],
+      "actions": ["git_push", "git_push_shared", "pr_create", "pr_merge"],
       "write_access": "*",
       "context_docs": ["docs/rules.md"],
       "is_coder": true
@@ -182,8 +182,6 @@
       "max_run_cost_usd": 0.5,
       "use_worktree": true,
       "max_iterations": 30,
-      "on_complete": "create_pr_and_optionally_merge",
-      "on_block": { "column": "col_humanaction", "require_human_action": true },
       "description": "Developer implements task in a git worktree, pushes feature branch, server opens a PR. Auto-merges if task.auto_complete = true."
     },
     {
@@ -198,10 +196,6 @@
       "max_run_cost_usd": 0.1,
       "use_worktree": false,
       "max_iterations": 30,
-      "max_retries": 0,
-      "on_pass": { "column": "col_humanaction", "message": "Tests passed — ready for human sign-off" },
-      "on_fail": { "column": "col_humanaction", "message": "Tests failed", "require_human_action": true },
-      "on_block": { "column": "col_humanaction", "require_human_action": true },
       "description": "Runs the test scripts in the project's package.json and reports the result. The scripts decide the outcome; the agent then follows its instructions and explains any failure. No automatic hand-off to the developer on fail — every failure goes to Human Action so a person decides what runs next."
     },
     {
@@ -215,10 +209,6 @@
       "max_run_cost_usd": 0.1,
       "use_worktree": false,
       "max_iterations": 30,
-      "max_retries": 0,
-      "on_pass": { "column": "col_humanaction", "message": "Regression check passed — ready for human sign-off" },
-      "on_fail": { "column": "col_humanaction", "message": "Regression check failed", "require_human_action": true },
-      "on_block": { "column": "col_humanaction", "require_human_action": true },
       "description": "Reproduces a specific reported bug, confirms the developer's fix resolves it, and adds a regression test to pin the fix. Narrow scope — escalates anything not shell-validatable. No automatic hand-off to the developer on fail — every failure goes to Human Action so a person decides what runs next."
     }
     ,
@@ -244,7 +234,6 @@
       "max_run_cost_usd": 0.15,
       "use_worktree": false,
       "max_iterations": 30,
-      "on_block": { "column": "col_humanaction", "require_human_action": true },
       "description": "Writes a structured markdown document into the board's own linked folder (docs/ subfolder) using the board's own document-standard context, then hands off to Human Action for sign-off. Sector-agnostic — no per-sector branching in the handler. Requires the board to be linked to a folder/repo (Board settings → Connections) — escalates to Human Action if not."
     },
     {
@@ -259,10 +248,6 @@
       "use_worktree": false,
       "max_iterations": 30,
       "max_retries": 1,
-      "on_pass": { "column": "col_done", "message": "Document verified — task complete" },
-      "on_fail_retry": { "column": "col_inprogress", "message": "Verification failed — sent back to In Progress" },
-      "on_fail_max_retries": { "column": "col_humanaction", "message": "Verification failed after max retries", "require_human_action": true },
-      "on_block": { "column": "col_humanaction", "require_human_action": true },
       "description": "Reads the produced document plus the board's document-standard context and checks it against acceptance criteria. Read-only — never writes to client files. Fails retry once before escalating."
     }
   ]

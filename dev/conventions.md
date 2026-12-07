@@ -11,6 +11,7 @@ Constraints for anyone (human or AI dev-assistant) changing AutoKan's own code. 
 6. Feature + its architectural cleanup go in the same commit, not a follow-up.
 7. Use capabilities + the runner registry, never hardcoded agent IDs. Runner dispatch lives in `server/src/services/agentRunner.js`, looking up `(capability, column)` in `server/src/seed/runners.json`. One `perm_*` capability per agent, enforced server-side.
 8. No legacy or dead code — delete the old path when you supersede it; git history is the archive.
+9. Run `npm test` after changing the server, and add a test when an agent's behaviour changes.
 
 **Database**
 - Never reset or overwrite user data: tasks, user-created agents/columns, and any UI edits are personal data.

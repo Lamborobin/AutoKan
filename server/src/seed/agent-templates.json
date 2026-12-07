@@ -1,5 +1,5 @@
 {
-  "description": "Default agent templates seeded into agent_templates and the 3 default agents on a fresh DB. Edit freely — changes only apply when the DB is reseeded.",
+  "description": "Default agent templates seeded into agent_templates and the default agents on a fresh DB. Edit freely — changes only apply when the DB is reseeded.",
   "templates": [
     {
       "id": "tpl_pm",

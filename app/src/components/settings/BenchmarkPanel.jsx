@@ -141,8 +141,8 @@ function toolLabel(tool, capability) {
 }
 
 // Turns backend rubric-check internals (check names + pre-formatted comparison
-// strings) into a plain-language line — see dev/frontend.md's "Audience-appropriate
-// UI". Falls back to the raw detail for any check shape this doesn't recognize, so
+// strings) into a plain-language line — see "Audience-appropriate UI" in the
+// frontend rules. Falls back to the raw detail for any check shape this doesn't recognize, so
 // nothing silently disappears. The two checklist-length checks (min/max) are merged
 // into one line by the caller since they describe the same number.
 function friendlySummary(check, capability) {

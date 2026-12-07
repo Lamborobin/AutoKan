@@ -7,8 +7,8 @@ import { FolderTree, BookOpen, FileText, Layers, ShieldCheck, Sparkles, Wrench }
 // ── The seven-layer authority stack ──────────────────────────────────────────
 // Most general (immutable, system-owned) at the top → most specific (per-agent
 // personality) at the bottom. Layers below ADD to the layers above; nothing
-// below can override what's above it. Mirrors the "Layer Stack" table in
-// dev/agents.md — keep the two in sync if either changes.
+// below can override what's above it. Mirrors the layer stack in
+// the agent reference — keep the two in sync if either changes.
 const LAYERS = [
   {
     key: 'code',

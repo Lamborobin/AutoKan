@@ -14,7 +14,7 @@ Two kinds of judgment calls come up in this repo: filling in **content** within 
 
 ## What you cannot do
 
-Add or change instructions in any of these markdown files without the user's agreement (a direct chat instruction to do so counts as agreement).
+Change any markdown file in this repo without the user's agreement (a direct chat instruction to do so counts as agreement).
 
 ---
 
@@ -33,6 +33,8 @@ Add or change instructions in any of these markdown files without the user's agr
 | `dev/upcoming-changes.md` | Before starting work that might overlap with planned features |
 
 ## What to update, and when
+
+Before you call a change done, search all markdown for what it affects, including files not listed here. Tell the user which files need updating, with the exact text, or that none do. Change nothing until they agree.
 
 | File | Update when | Tone |
 |---|---|---|

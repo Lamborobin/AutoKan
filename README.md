@@ -1,6 +1,6 @@
 # AutoKan
 
-Autonomous AI agent task orchestration — a kanban board where AI agents (PM, Developer, Tester) and humans collaborate on tasks through a structured pipeline. Built to be fully self-hosted with no third-party dependencies beyond Anthropic.
+Autonomous AI agent task orchestration — a kanban board where AI agents and humans collaborate on tasks through a structured pipeline. Built to be fully self-hosted with no third-party dependencies beyond Anthropic.
 
 ---
 
@@ -46,7 +46,7 @@ Open the frontend and sign in with Google. The first user is automatically made 
 
 ### 5. (Optional) Customise the default agents
 
-The three default agents (PM, Developer, Tester) are seeded from a single source: **`server/src/seed/agent-templates.json`**. Each entry defines both the template and the corresponding default agent — edit the file to change a default's name, model, description, system prompt, instruction files, permissions, or role IDs. Changes only take effect on a fresh DB — run `npm run db:reset` and restart.
+The default agents and their templates are seeded from a single source: **`server/src/seed/agent-templates.json`**. Edit the file to change a default's name, model, description, system prompt, instruction files, permissions, or role IDs. Changes only take effect on a fresh DB — run `npm run db:reset` and restart.
 
 ---
 
@@ -65,7 +65,7 @@ AutoKan/
 │       ├── db/      # Schema only (CREATE TABLE)
 │       ├── seed/    # Default data — seedDefaults + agent-templates.json
 │       ├── routes/  # One file per resource group
-│       ├── services/# agentRunner, emailService
+│       ├── services/# Agent runs, effects, notifications
 │       └── utils/   # ids.js (generators), instructions.js (scaffolding)
 └── app/             # React frontend (Vite, port 5173)
 ```
@@ -93,7 +93,7 @@ Then link the copied folder to a board via Board settings → Connections. Any e
 
 ## Demo & distribution
 
-This repository doubles as the **official demo** — a fully-functional install seeded with the default agents (PM, Developer, Tester), their templates, and one sample client, **Velour**, so the whole pipeline runs out of the box. A cloud-hosted variant is planned but not yet implemented.
+This repository doubles as the **official demo** — a fully-functional install seeded with default agents, their templates and a demo board for each supported sector. A cloud-hosted variant is planned but not yet implemented.
 
 AutoKan is **proprietary software** — all rights reserved by the owning company. It is distributed on the company's terms (e.g. per-client installs or a hosted offering); it is not open-source, and may not be copied, redistributed, or resold without authorization.
 

@@ -50,3 +50,23 @@ test('the verifier searches when the document is unknown, and reads all of it', 
   assert.strictEqual(run.results(1)[0].content, LONG);
   assert.strictEqual(run.task.column_id, 'col_done');
 });
+
+test('the verifier is asked even when there is no document', async () => {
+  newProject();
+  const { calls, task } = await app.run('task_empty', 'perm_verifying', [[use('request_human', { reason: 'No document yet.' })]]);
+  assert.strictEqual(calls.length, 1);
+  assert.strictEqual(task.human_action_reason, 'No document yet.');
+});
+
+test('a rejected document goes to a person when nobody can revise it', async () => {
+  newProject({ 'docs/v1.md': 'x' });
+  const producers = `role_ids LIKE '%"perm_producing"%'`;
+  app.db.prepare(`UPDATE agents SET active = 0 WHERE ${producers}`).run();
+  try {
+    const { task, logs } = await app.run('task_noproducer', 'perm_verifying', [verdict(false, 'v1.md')]);
+    assert.strictEqual(task.column_id, 'col_humanaction');
+    assert.ok(logs.some(l => l.action === 'verification_failed'));
+  } finally {
+    app.db.prepare(`UPDATE agents SET active = 1 WHERE ${producers}`).run();
+  }
+});

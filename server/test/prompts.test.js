@@ -2,7 +2,7 @@ const { test, before, after } = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
-const { ROOT, start, newProject } = require('./helpers');
+const { ROOT, start, use, newProject } = require('./helpers');
 const { resolveInstructionPath } = require('../src/utils/instructions');
 const { runners } = require('../src/seed/runners.json');
 
@@ -57,4 +57,10 @@ test('every runner has its role text', () => {
     const file = resolveInstructionPath(runner.personality_file, 'sub_default', null);
     assert.ok(fs.readFileSync(file, 'utf8').trim(), file);
   }
+});
+
+test('the Planner gets its extra turn for a hook named in the task', async () => {
+  const ask = [use('ask_question', { question: 'Why?', checklist: [] })];
+  const { calls } = await app.run('task_hook', 'perm_planning', [ask, [use('invoke_action_hook', { action: 'notify_all' })]], { fields: { description: 'Run _notify_all_ when you ask.' } });
+  assert.strictEqual(calls.length, 2);
 });

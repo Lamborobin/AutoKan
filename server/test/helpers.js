@@ -77,7 +77,7 @@ async function start() {
   db.prepare('UPDATE projects SET client_path = ? WHERE id IN (?, ?)').run(CLIENT_PATH, BOARD, DOCUMENT_BOARD);
   db.prepare("INSERT INTO users (id, google_id, email, first_name, last_name) VALUES ('usr_test', 'test', 'test@example.com', 'Test', 'User')").run();
 
-  async function run(taskId, capability, nextSteps, { agentText = null, outcomes = 1 } = {}) {
+  async function run(taskId, capability, nextSteps, { agentText = null, outcomes = 1, fields = {} } = {}) {
     const board = ['perm_producing', 'perm_verifying'].includes(capability) ? DOCUMENT_BOARD : BOARD;
     const agent = db.prepare('SELECT id FROM agents WHERE active = 1 AND project_id = ? AND role_ids LIKE ?').get(board, `%"${capability}"%`);
     const column = COLUMN[capability] || 'col_testing';
@@ -87,6 +87,7 @@ async function start() {
     db.prepare('UPDATE tasks SET column_id = ?, assigned_agent_id = ?, pm_approval_status = ? WHERE id = ?')
       .run(column, agent.id, capability === 'perm_planning' ? 'pending' : null, taskId);
 
+    for (const [name, value] of Object.entries(fields)) db.prepare(`UPDATE tasks SET ${name} = ? WHERE id = ?`).run(value, taskId);
     const count = where => db.prepare(`SELECT count(*) c FROM task_logs WHERE task_id = ? AND action ${where}`).get(taskId).c;
     const outcomesBefore = count(`IN ${OUTCOMES}`);
     const usageBefore = count("= 'usage'");

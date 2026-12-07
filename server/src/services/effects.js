@@ -14,13 +14,13 @@
 //     next move is unaffected, and nothing downstream breaks.
 //   - Anything the agent OPERATES ON — a branch name, a file path, a tool
 //     result it reasons from — must stay true. Lying there doesn't protect the
-//     blind test, it breaks the run. So a branch is never renamed per run mode:
+//     blind test, it breaks the run. So a branch is never renamed while the agent works:
 //     the runner prompt hands the agent its branch and push command, and a
 //     benchmark-only name would simply make the push fail. What IS gated is
 //     whether the push happens at all — the agent is only told to push when the
 //     target actually has a remote, so the instruction it acts on stays true
-//     either way. Probe branches are identified from
-//     benchmark_runs.probing_task_id, which records which tasks were probes.
+//     either way. The server renames a probe's
+//     local branch to benchmark/{task} once the run is over.
 const { v4: uuidv4 } = require('uuid');
 const notifications = require('./notificationsService');
 
@@ -59,7 +59,8 @@ const NOTIFY_HUMAN_ACTION = 'notify_human_action';
 const GIT_PUSH = 'git_push';
 const PR_CREATE = 'pr_create';
 const PR_MERGE = 'pr_merge';
-const BUILTIN_EFFECT_IDS = [NOTIFY_HUMAN_ACTION, GIT_PUSH, PR_CREATE, PR_MERGE];
+const GIT_PUSH_SHARED = 'git_push_shared';
+const BUILTIN_EFFECT_IDS = [NOTIFY_HUMAN_ACTION, GIT_PUSH, GIT_PUSH_SHARED, PR_CREATE, PR_MERGE];
 
 function rowOf(db, taskOrId) {
   return typeof taskOrId === 'string'
@@ -116,11 +117,11 @@ function runModeOf(db, taskOrId) {
 // The set a task should start with when it is configured for the first time:
 // everything its capability can do on a live run, nothing on a benchmark probe
 // (which opts effects back in explicitly, per case). pr_merge is the exception —
-// it only pre-fills when the task's auto-merge box is ticked, so "merge to master"
+// it only pre-fills when the task's auto-merge box is ticked, so merging
 // is never enabled by simply accepting the defaults.
 function defaultEnabledFor(capabilityId, runMode, { autoComplete = false } = {}) {
   if (runMode === BENCHMARK) return [];
-  return capabilityActions(capabilityId).filter(a => a !== PR_MERGE || autoComplete);
+  return capabilityActions(capabilityId).filter(a => a !== GIT_PUSH_SHARED && (a !== PR_MERGE || autoComplete));
 }
 
 // Fails closed in both directions: an unrecognised run mode falls back to the
@@ -149,6 +150,10 @@ function shouldPerform(db, taskOrId, effectId, kind) {
   return decide(runModeOfRow(task), kind) === 'perform';
 }
 
+function countsAsPerformed(db, taskOrId, effectId, kind) {
+  return runModeOf(db, taskOrId) === BENCHMARK || shouldPerform(db, taskOrId, effectId, kind);
+}
+
 // Recorded effects are written as plain 'note' task_logs on purpose: that is
 // already the convention benchmark scoring reads (sideEffectsFired() in
 // benchmarkRunner.js surfaces every note to the AI judge, and the Benchmark UI
@@ -162,7 +167,7 @@ function shouldPerform(db, taskOrId, effectId, kind) {
 function recordEffect(db, taskId, agentId, effectId, description) {
   db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, message) VALUES (?, ?, ?, ?, ?)`)
     .run(uuidv4(), taskId, agentId || null, 'note',
-      `Effect not performed (${BENCHMARK} run) — ${effectId}: ${description}`);
+      `Effect not performed${runModeOf(db, taskId) === BENCHMARK ? ` (${BENCHMARK} run)` : ''} — ${effectId}: ${description}`);
 }
 
 // ── Gated effects ────────────────────────────────────────────────────────────
@@ -179,9 +184,10 @@ module.exports = {
   LIVE, BENCHMARK,
   capabilityActions, defaultEnabledFor, enabledList,
   ORCHESTRATION, EXTERNAL,
-  NOTIFY_HUMAN_ACTION, GIT_PUSH, PR_CREATE, PR_MERGE, BUILTIN_EFFECT_IDS,
+  NOTIFY_HUMAN_ACTION, GIT_PUSH, GIT_PUSH_SHARED, PR_CREATE, PR_MERGE, BUILTIN_EFFECT_IDS,
   runModeOf,
   shouldPerform,
+  countsAsPerformed,
   recordEffect,
   notifyHumanActionMembers,
 };
