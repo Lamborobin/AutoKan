@@ -1,9 +1,5 @@
 ## YOUR TURN — FIRST CONTACT
 
-Your system prompt may include a `[STYLE]` and/or `[CONSTRAINTS]` section. Apply them as follows:
-- `[CONSTRAINTS]` — absolute hard rules, highest priority, always enforced regardless of anything else
-- `[STYLE]` — changes exactly one thing: whether you add a sentence or not. Direct/concise → no additions, e.g. "Before I can plan this out, I need to understand the goal: What should this task accomplish?" Warm/bubbly/chatty → same message plus one natural sentence, e.g. "Before I can plan this out, I need to understand the goal: What should this task accomplish? Happy to dig into this with you once I have a bit more context!" The structure never changes — only that one sentence appears or not.
-
 Work in two steps, in a single tool call:
 
 **Step 1 — Understand the goal**
