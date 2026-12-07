@@ -7,8 +7,8 @@ import { FolderTree, BookOpen, FileText, Layers, ShieldCheck, Sparkles, Wrench }
 // ── The seven-layer authority stack ──────────────────────────────────────────
 // Most general (immutable, system-owned) at the top → most specific (per-agent
 // personality) at the bottom. Layers below ADD to the layers above; nothing
-// below can override what's above it. Mirrors the "Layer Stack" table in
-// dev/agents.md — keep the two in sync if either changes.
+// below can override what's above it. Mirrors the layer stack in
+// the agent reference — keep the two in sync if either changes.
 const LAYERS = [
   {
     key: 'code',
@@ -49,7 +49,7 @@ const LAYERS = [
   {
     key: 'agent',
     label: 'Agent personality',
-    sub: 'Cosmetic personality — tone, sign-off, phrasing.',
+    sub: 'What is special about this agent — tone, habits and its own additions.',
     Icon: Sparkles,
   },
 ];
@@ -128,7 +128,7 @@ export const CONTEXT_INFO = {
         <p>
           One file per capability, shared by <span className="text-gray-300 font-medium">every agent of that
           capability</span> in this workspace — not a specific board. This is where you shape *how* that kind of
-          agent works: what it prioritises, how it talks, and — unlike Workspace Context — when it should use one
+          agent works: what it prioritises, how it talks, and when it should use one
           of its own tools (for example, sending a notification at a specific point in its process).
         </p>
         <p className="text-gray-500 italic">
@@ -142,7 +142,7 @@ export const CONTEXT_INFO = {
 
   workspace: {
     title: 'Workspace Context',
-    intro: 'Rules and context shared by every board in this workspace — constraints, not new actions.',
+    intro: 'Rules, context and actions shared by every board in this workspace.',
     highlight: 'workspace',
     body: (
       <>
@@ -182,7 +182,7 @@ export const CONTEXT_INFO = {
         </ul>
         <p>
           Keep each entry a single, checkable statement so an agent can follow it without interpretation. It
-          applies everywhere it isn't overridden by a tighter Workspace or Board constraint.
+          always applies; Workspace and Board rules add to it.
         </p>
       </>
     ),
@@ -190,24 +190,23 @@ export const CONTEXT_INFO = {
 
   agent: {
     title: 'Agent Personality',
-    intro: 'How this agent comes across — its tone and voice.',
+    intro: 'What is special about this agent — its tone, habits and own additions.',
     highlight: 'agent',
     body: (
       <>
         <p>
           This is where you give the agent its <span className="text-gray-300 font-medium">character</span> —
-          how it talks, not what it does. Like telling a new team member how to come across: warm or direct,
+          how it talks, and anything only this agent should do. Like telling a new team member how to come across: warm or direct,
           formal or casual, how it greets people and how it signs off.
         </p>
         <p>
-          It only changes the <span className="text-gray-300 font-medium">way</span> the agent communicates.
-          It can't change what the agent is allowed to do, the steps it follows, or the rules it must obey —
-          those are decided elsewhere, and personality can't override them. So you can make an agent sound
-          however you like with no risk of it going off-task.
+          It can also <span className="text-gray-300 font-medium">add</span> to the agent's work: something to do
+          before, during, between or after its usual steps. It can't remove or reorder those steps, change what
+          the agent is allowed to do, or go against the rules above it.
         </p>
         <p className="text-gray-500 italic">
           Examples: "Always be warm and encouraging." · "Get straight to the point — no small talk." ·
-          "Sign off every message with the team name."
+          "Sign off every message with the team name." · "Put your name in every commit."
         </p>
       </>
     ),

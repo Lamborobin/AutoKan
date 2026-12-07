@@ -1,48 +1,28 @@
 # Project: Risk, Credit & Compliance Documentation
 
-This board manages policy, risk, and compliance documentation across Meridian Capital's lending and investment arms.
+Policy, risk and compliance documentation for Meridian Capital's lending and investment arms: credit policies and procedures, AML/KYC, risk frameworks and controls, investment process and customer disclosures, and audit preparation.
 
-## Scope
+## Document standard
 
-- Credit and lending policies and procedures — drafting, review, and approval workflows
-- AML / KYC procedures and customer due-diligence documentation
-- Risk assessment frameworks and control documentation
-- Investment process, suitability, and product / risk disclosures (customer-facing)
-- Regulatory compliance documentation and audit / examination preparation
+The header has version, effective date and review date. A new document is version 1.0.
 
-## Document Standards
+Sections, in this order:
 
-All documents must follow Meridian's document standard. Required sections in order:
+1. **Purpose**
+2. **Scope** — the products, customers and staff it applies to
+3. **Responsibilities** — who does what
+4. **Procedure** — numbered steps
+5. **Risk & Controls** — for each control, what is checked and by which role
+6. **Regulatory References** — at least one specific regulation, directive or internal policy
+7. **Approval & Review** — version, effective date, document owner, sign-off role and next review date
 
-1. **Purpose** — what this document covers and why it exists
-2. **Scope** — which products, customers, or staff it applies to
-3. **Responsibilities** — named roles (not generic "staff") with specific obligations
-4. **Procedure** — numbered step-by-step instructions
-5. **Risk & Controls** — ⚠️ prefix on any risk- or compliance-critical step; the control and who performs it
-6. **Regulatory References** — the specific regulation(s), directive(s), or internal policy this implements
-7. **Approval & Review** — version number, effective date, document owner, named sign-off role, and next review date
+Rules:
 
-Additional rules:
-- Plain, actionable language in any customer-facing section — no unexplained financial jargon
-- Risk-/compliance-critical steps marked with ⚠️ — credit decisions, AML/KYC checks, suitability assessments, limit breaches, customer-money handling
-- Version number, effective date, and review date in the document header
-- All roles referenced by job title, not by a person's name
-- No real customer-identifiable or account data anywhere — use placeholders (e.g. [CUSTOMER NAME], [ACCOUNT NUMBER])
-- Financial figures, interest rates, fees, limits, and thresholds must come from a cited source — never invented
-
-## Verification Checklist (Compliance Reviewer agent)
-
-When verifying any document submitted to this board, check ALL of the following and report PASS or FAIL with a brief note on each:
-
-1. All seven required sections present and in correct order
-2. Risk-/compliance-critical steps marked with ⚠️
-3. Each control names the responsible role and what is checked
-4. Version number, effective date, and review date present in the document header
-5. Responsibilities section lists specific job titles, not generic terms
-6. Procedure section uses numbered steps, not bullet points
-7. Regulatory References section cites at least one specific regulation, directive, or internal policy
-8. No real customer-identifiable or account data present — placeholders only
-9. No invented figures, rates, fees, limits, or thresholds — anything quantitative is sourced or flagged
-10. No ambiguous language ("as needed", "occasionally", "may") in risk or procedure sections
-
-If any check FAILS, list exactly what needs to be corrected. Do not approve a document with any failing checks. Final sign-off is the Head of Compliance's decision — this agent reports readiness, it does not grant approval.
+- Start every risk- or compliance-critical step with ⚠️: credit decisions, AML/KYC checks, suitability assessments, limit breaches and handling of customer money.
+- Rates, fees, limits, thresholds and other figures must come from a source in the task or context. Never guess a regulation or article number; mark it as a gap for the Head of Compliance.
+- Never give financial or investment advice.
+- Use job titles, never names, and placeholders for customer and account data, such as `[CUSTOMER NAME]`.
+- Customer-facing text must be plain enough for a non-specialist.
+- Every step must be clear enough to follow without interpretation. Avoid vague wording such as "as needed".
+- Write in the third person or imperative.
+- The Head of Compliance approves the document.

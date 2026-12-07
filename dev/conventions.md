@@ -11,6 +11,7 @@ Constraints for anyone (human or AI dev-assistant) changing AutoKan's own code. 
 6. Feature + its architectural cleanup go in the same commit, not a follow-up.
 7. Use capabilities + the runner registry, never hardcoded agent IDs. Runner dispatch lives in `server/src/services/agentRunner.js`, looking up `(capability, column)` in `server/src/seed/runners.json`. One `perm_*` capability per agent, enforced server-side.
 8. No legacy or dead code — delete the old path when you supersede it; git history is the archive.
+9. Run `npm test` after changing the server, and add a test when an agent's behaviour changes.
 
 **Database**
 - Never reset or overwrite user data: tasks, user-created agents/columns, and any UI edits are personal data.
@@ -18,9 +19,8 @@ Constraints for anyone (human or AI dev-assistant) changing AutoKan's own code. 
 
 **Folders** — create a new folder only for a genuinely new segment. First scan for an existing one; if none, ask the purpose and what files will live in it before creating. (System scaffolding like `instructions/{sub}/{proj}/` is exempt.)
 
-**Archive vs delete** — has dependents → archive (`archived_at`, `active = 0` for agents); no dependents → hard delete. `DELETE` returns `409 { has_dependencies: true }` when blocked. GET endpoints accept `?include_archived=true`.
+**Archive vs delete** — has dependents → archive (`archived_at`, `active = 0` for agents); no dependents → hard delete.
 
 **Other**
-- Agents identify to the API via the `X-Agent-Id: <agent_id>` header.
 - Before adding any timeout/delay/dedup constant, check whether `NOTIFICATION_DEDUP_SECONDS` (or a shared timing constant) already covers it — one knob per concept, not per feature. Ask before introducing a new configurable timeout.
 - All UI text and code is written in English.

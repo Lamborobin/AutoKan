@@ -1,0 +1,138 @@
+const Anthropic = require('@anthropic-ai/sdk');
+const { AsyncLocalStorage } = require('async_hooks');
+const { ACTION_HOOKS } = require('./actionHooks');
+const { costUsd } = require('./modelRegistry');
+
+const API_TIMEOUT_MS = 150000;
+
+// Which registered action hooks a run has actually been TOLD to use. Instruction
+// layers name them wrapped in underscores (see the registry's own convention), so
+// that is what is matched — a hook merely existing is not an instruction to use it.
+function hooksNamedIn(text) {
+  if (!text) return [];
+  return Object.keys(ACTION_HOOKS).filter(name => text.includes('_' + name + '_'));
+}
+
+// Lazy-init so dotenv has time to load before we read the key
+let _client = null;
+function getClient() {
+  if (!_client) {
+    if (!process.env.ANTHROPIC_API_KEY) {
+      throw new Error('ANTHROPIC_API_KEY is not set in server/.env');
+    }
+    _client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
+  }
+  return _client;
+}
+
+// Per-dispatch API usage, set up by dispatch() and read by createMessage() — so every
+// call any handler makes is counted and budget-checked without each call site doing it.
+const usageStore = new AsyncLocalStorage();
+
+function newUsageMeter(budgetUsd) {
+  return { calls: 0, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, cost_usd: 0, budget_usd: budgetUsd ?? null, tools: [] };
+}
+
+class CostLimitError extends Error {
+  constructor(budget) {
+    super(`Stopped: this run reached its cost limit of $${budget.toFixed(2)}.`);
+    this.isCostLimit = true;
+  }
+}
+
+// Every model call goes through here. The limit is checked BEFORE a call, so the
+// response already paid for is still used; the next call is the one that's refused.
+async function createMessage(params, options) {
+  const meter = usageStore.getStore();
+  if (meter?.budget_usd != null && meter.cost_usd >= meter.budget_usd) throw new CostLimitError(meter.budget_usd);
+  // No caching on a run's first call: writing the cache costs 25% extra and only pays
+  // back if a later call reads it — and most runs are now a single call. Caching starts
+  // from the second call, when the conversation is being re-sent.
+  if (meter && meter.calls === 0) params = withoutCaching(params);
+  params = withoutUnusedHookTool(params);
+  const response = await getClient().messages.create(params, options);
+  if (meter) {
+    const u = response.usage || {};
+    meter.calls++;
+    meter.input_tokens += u.input_tokens || 0;
+    meter.output_tokens += u.output_tokens || 0;
+    meter.cache_read_tokens += u.cache_read_input_tokens || 0;
+    meter.cache_write_tokens += u.cache_creation_input_tokens || 0;
+    meter.cost_usd += costUsd(params.model, u);
+    cleanLeakedMarkup(response);
+    // Which tools each call asked for — the answer to "why did this take N calls?"
+    const asked = (response.content || []).filter(b => b.type === 'tool_use')
+      .map(b => `${b.name}${b.input?.command ? `: ${b.input.command}` : b.input?.path ? `: ${b.input.path}` : ''}`.slice(0, 120));
+    meter.tools.push(asked.length ? asked : ['(no tool)']);
+  }
+  return response;
+}
+
+// invoke_action_hook is the biggest tool definition and is only usable when the
+// instructions name an action (`_notify_all_`) — so it's sent only then.
+function withoutUnusedHookTool(params) {
+  if (!params.tools?.some(t => t.name === 'invoke_action_hook')) return params;
+  const system = Array.isArray(params.system) ? params.system.map(b => b.text).join('\n') : params.system || '';
+  if (hooksNamedIn(`${system}\n${JSON.stringify(params.messages?.[0]?.content ?? '')}`).length) return params;
+  return { ...params, tools: params.tools.filter(t => t.name !== 'invoke_action_hook') };
+}
+
+// With thinking off, models sometimes leak fragments of their tool-call markup into a
+// text field (a summary ending in `</summary></invoke>`). Cleaned only in the prose
+// fields people read — never in file content, where such tags can be real HTML.
+const PROSE_FIELDS = ['summary', 'reason', 'message'];
+const LEAKED_MARKUP = /<\/?(?:invoke|parameter|function_calls|summary|reason|message)\b[^>]*>/g;
+function cleanLeakedMarkup(response) {
+  for (const block of response.content || []) {
+    if (block.type !== 'tool_use' || !block.input) continue;
+    for (const field of PROSE_FIELDS) {
+      if (typeof block.input[field] === 'string') block.input[field] = block.input[field].replace(LEAKED_MARKUP, '').trim();
+    }
+  }
+}
+
+function withoutCaching(params) {
+  const { cache_control, ...rest } = params;
+  if (Array.isArray(rest.system)) rest.system = rest.system.map(({ cache_control: _, ...b }) => b);
+  return rest;
+}
+
+function stopReason(err) {
+  if (err?.isCostLimit) return err.message;
+  const detail = describeApiError(err);
+  if (err?.status === 401 || err?.status === 403) return 'The AI service rejected the API key. Check the key, then start the task again.';
+  if (err?.status === 429 || (err?.status && /credit balance|quota|usage limit|spend limit/i.test(detail))) return 'The AI quota or rate limit has been reached. Raise it or wait, then start the task again.';
+  if (err?.status >= 500) return 'The AI service is down or overloaded. Start the task again later.';
+  if (err instanceof Anthropic.APIConnectionError) return 'The AI service could not be reached. Check the connection, then start the task again.';
+  if (err?.isTimeout) return 'The AI service did not answer in time. Start the task again.';
+  return `The agent stopped because of an error: ${detail}`;
+}
+
+// The Anthropic SDK's own err.message is `${status} ${rawJsonBody}` — technically
+// accurate but reads as noise (or worse, looks like real task output) anywhere it
+// gets surfaced to a human, e.g. a task's human_action_reason or a log entry. The
+// SDK separately exposes the parsed body at err.error.error.message; prefer that.
+function describeApiError(err) {
+  return err?.error?.error?.message || err?.message || 'Unknown error';
+}
+
+// Guaranteed-independent timeout for a single LLM call. The SDK's own `{ timeout }`
+// was observed not cutting off a stuck call — the SDK retries timed-out requests
+// (maxRetries defaults to 2), so a per-request timeout can run ~3x its value. Racing
+// alone isn't enough either: an abandoned promise leaves the request running (and
+// retrying) in the background, still billing tokens. So `run` receives an AbortSignal
+// that is aborted when the deadline hits — the SDK treats a user abort as final and
+// does not retry it.
+function withHardTimeout(run, ms, label) {
+  const controller = new AbortController();
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      controller.abort();
+      reject(Object.assign(new Error(`${label} timed out after ${ms}ms`), { isTimeout: true }));
+    }, ms);
+  });
+  return Promise.race([run(controller.signal), timeout]).finally(() => clearTimeout(timer));
+}
+
+module.exports = { API_TIMEOUT_MS, usageStore, newUsageMeter, createMessage, withHardTimeout, stopReason, hooksNamedIn };

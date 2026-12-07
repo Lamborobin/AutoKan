@@ -1,4 +1,3 @@
-const Anthropic = require('@anthropic-ai/sdk');
 const fs = require('fs');
 const path = require('path');
 const https = require('https');
@@ -8,13 +7,14 @@ const util = require('util');
 const { getDb } = require('../db');
 const { broadcast } = require('../sse');
 const { resolveInstructionPath } = require('../utils/instructions');
-const { notifyHumanActionMembers, shouldPerform, recordEffect, EXTERNAL, PR_CREATE, PR_MERGE } = require('./effects');
+const { notifyHumanActionMembers, shouldPerform, countsAsPerformed, recordEffect, runModeOf, BENCHMARK, EXTERNAL, GIT_PUSH, GIT_PUSH_SHARED, PR_CREATE, PR_MERGE } = require('./effects');
 const { writeFileSafe } = require('../utils/writeGuard');
 const { ACTION_HOOKS } = require('./actionHooks');
 const runnersRegistry = require('../seed/runners.json');
 const { countTests, describeTestResult } = require('../utils/testResults');
-const { AsyncLocalStorage } = require('async_hooks');
-const { loadModels, thinkingParams, costUsd } = require('./modelRegistry');
+const { loadModels, thinkingParams } = require('./modelRegistry');
+const { API_TIMEOUT_MS, usageStore, newUsageMeter, createMessage, withHardTimeout, stopReason, hooksNamedIn } = require('./aiClient');
+const { detectRepo, worktreePathFor, taskBranch, currentBranch, readBranches, createWorktree, keepOnTaskBranch, isOnRemote, renameBranch, pushTargets, removeWorktree, checkoutForTesting, removeTestCheckout, saveNewTests } = require('./gitWorkspace');
 
 // Generic tool for invoking a registered action hook — added to every
 // capability's tool set below. What it may actually DO is entirely code-curated
@@ -24,7 +24,7 @@ const { loadModels, thinkingParams, costUsd } = require('./modelRegistry');
 const ACTION_HOOK_TOOL = {
   name: 'invoke_action_hook',
   description: [
-    'Invoke a named action referenced in your instructions (System Behavior, your own capability behavior file, or the task brief). Action names appear in that prose wrapped in underscores, e.g. "_notify_all_" — pass the bare name here, without the underscores. Only call this when your instructions explicitly reference an action by name; never invent an action name.',
+    'Invoke a named action referenced anywhere in your instructions, context files or task. Action names appear in that prose wrapped in underscores, e.g. "_notify_all_" — pass the bare name here, without the underscores. Only call this when your instructions explicitly reference an action by name; never invent an action name.',
     '',
     'Available actions and their params:',
     // Generated from the registry so a newly registered hook documents itself to
@@ -90,14 +90,6 @@ async function runActionHook(action, params, task, agent) {
   }
 }
 
-// Which registered action hooks a run has actually been TOLD to use. Instruction
-// layers name them wrapped in underscores (see the registry's own convention), so
-// that is what is matched — a hook merely existing is not an instruction to use it.
-function hooksNamedIn(text) {
-  if (!text) return [];
-  return Object.keys(ACTION_HOOKS).filter(name => text.includes('_' + name + '_'));
-}
-
 // ── Runner registry helpers ──────────────────────────────────────────────────
 // Single source of truth for (capability, column) → handler mapping lives in
 // server/src/seed/runners.json. Adding a new runner = add a registry entry +
@@ -114,8 +106,7 @@ function getAgentCapability(agent) {
   } catch { return null; }
 }
 
-// Used when a retriable failure sends a task back a stage (Verify → Producing,
-// Test → Implement) — the task needs to land back on the agent who does that
+// Used when a retriable failure sends a task back a stage (Verify → Producing) — the task needs to land back on the agent who does that
 // work, not stay pointed at whoever just failed it.
 function findAgentWithCapability(db, projectId, capability) {
   const candidates = db.prepare('SELECT * FROM agents WHERE project_id = ? AND active = 1').all(projectId);
@@ -234,7 +225,7 @@ function githubRequest({ path, method = 'GET', body = null, repoPath = PROJECT_R
   });
 }
 
-async function createGithubPr({ title, body, head, base = 'master', repoPath = PROJECT_ROOT }) {
+async function createGithubPr({ title, body, head, base, repoPath = PROJECT_ROOT }) {
   const json = await githubRequest({
     path: '/repos/{owner}/{repo}/pulls',
     method: 'POST',
@@ -259,39 +250,17 @@ async function mergeGithubPr(prNumber, repoPath = PROJECT_ROOT) {
 // Git worktree helpers — one isolated directory per implementation task
 // ---------------------------------------------------------------------------
 
-// Is THIS folder its own git repo, and does it have a remote?
-//
-// Deliberately compares --show-toplevel against the folder itself instead of
-// asking --is-inside-work-tree. Every board folder lives under client/, which
-// sits inside AutoKan's own working tree, so is-inside-work-tree answers "yes"
-// and show-toplevel answers "AutoKan" for a plain, git-less client folder —
-// which would have the Coder branching and pushing AutoKan itself.
-function detectRepo(absPath) {
-  let toplevel;
-  try {
-    toplevel = execSync('git rev-parse --show-toplevel', { cwd: absPath, stdio: 'pipe' }).toString().trim();
-  } catch {
-    return { isRepo: false, hasRemote: false };
-  }
-  const same = path.resolve(toplevel) === path.resolve(absPath);
-  if (!same) return { isRepo: false, hasRemote: false };
-  let hasRemote = false;
-  try {
-    hasRemote = !!execSync('git remote get-url origin', { cwd: absPath, stdio: 'pipe' }).toString().trim();
-  } catch { /* no origin configured */ }
-  return { isRepo: true, hasRemote };
-}
-
 // What the run actually changed, captured BEFORE the worktree is torn down —
 // otherwise the only artifact of a coding run is the agent's own prose summary,
 // which is exactly the thing a benchmark should not have to take on trust.
 // Logged under its own action rather than 'note' so it never gets mistaken for a
 // side effect in benchmark scoring. Degrades honestly: a folder with no repo has
 // no diff to give, and says so.
-function captureWork(workDir, repo) {
+function captureWork(workDir, repo, start = 'HEAD') {
   if (!repo.isRepo) return null;
   try {
-    const diff = execSync('git diff HEAD --stat && git diff HEAD', { cwd: workDir, stdio: 'pipe', maxBuffer: 10 * 1024 * 1024 }).toString();
+    const base = execSync(`git merge-base HEAD ${start}`, { cwd: workDir, stdio: 'pipe' }).toString().trim();
+    const diff = execSync(`git add -A -N && git diff ${base} --stat && git diff ${base}`, { cwd: workDir, stdio: 'pipe', maxBuffer: 10 * 1024 * 1024 }).toString();
     if (!diff.trim()) return null;
     const LIMIT = 20000;
     return diff.length > LIMIT ? diff.slice(0, LIMIT) + '\n… (diff truncated)' : diff;
@@ -302,7 +271,7 @@ function captureWork(workDir, repo) {
 // told to push to a remote that does not exist will run the command, watch it
 // fail, and treat that as a blocker — so the instructions degrade with the target
 // instead of the server quietly skipping steps the agent still believes in.
-function workflowVarsFor(repo, task) {
+function workflowVarsFor(repo, task, canPush, canPushShared, branches) {
   const taskId = task.id;
   const taskTitle = task.title;
 
@@ -318,13 +287,15 @@ function workflowVarsFor(repo, task) {
     };
   }
 
-  const branchIntro = "You are working in an isolated git worktree of this project, already checked out on branch " + '`' + "feature/" + taskId + '`' + ". Do NOT run " + '`' + "git checkout" + '`' + " or " + '`' + "git worktree" + '`' + " — you are already on the correct branch.";
-  const commitStep = "2. " + '`' + "git add -A && git commit -m \"[" + taskId + "] " + taskTitle + "\"" + '`';
+  const { own, main } = branches;
+  const branchIntro = `You are working in an isolated git worktree of this project, on branch \`${own}\`. The project's main branch is \`${main}\`. If your instructions describe another way of working with branches, such as another name, starting point or target, follow it: rename or switch branch here before you start, and give the target in \`task_complete\`. Otherwise stay on this branch.`
+    + (canPushShared ? ' If they say to work without a pull request, commit here and push with `git push origin HEAD:<branch>`.' : '');
+  const commitStep = "2. Commit all changes, with a message that starts with `[" + taskId + "]` and says what changed";
 
-  if (!repo.hasRemote) {
+  if (!canPush) {
     return {
       taskId, taskTitle,
-      workspaceIntro: branchIntro + " This repository has no remote, so commit your work but do not push.",
+      workspaceIntro: branchIntro + " Commit your work but do not push.",
       gitWorkflow: ["1. Implement the change", commitStep, "3. Call " + '`' + "task_complete" + '`' + " with a brief summary"].join("\n"),
       blockedGuidance: "commit whatever you have first (" + '`' + "git add -A && git commit -m \"[" + taskId + "] WIP\"" + '`' + ")",
     };
@@ -333,54 +304,9 @@ function workflowVarsFor(repo, task) {
   return {
     taskId, taskTitle,
     workspaceIntro: branchIntro,
-    gitWorkflow: ["1. Implement the change", commitStep, "3. " + '`' + "git push -u origin feature/" + taskId + '`', "4. Call " + '`' + "task_complete" + '`' + " with a brief summary"].join("\n"),
-    blockedGuidance: "push whatever you have first (" + '`' + "git add -A && git commit -m \"[" + taskId + "] WIP\" && git push -u origin feature/" + taskId + '`' + ")",
+    gitWorkflow: ["1. Implement the change", commitStep, "3. " + '`' + "git push -u origin " + own + '`' + ", with your branch's name if you changed it", "4. Call " + '`' + "task_complete" + '`' + " with a brief summary"].join("\n"),
+    blockedGuidance: "push whatever you have first (" + '`' + "git add -A && git commit -m \"[" + taskId + "] WIP\" && git push -u origin " + own + '`' + ")",
   };
-}
-
-// Worktree of whichever repo is passed in — the board's linked repo, not AutoKan.
-// Named after the repo folder so two boards can have a task in flight at once.
-function createWorktree(taskId, repoPath) {
-  const repoName = path.basename(repoPath).replace(/[^a-zA-Z0-9_-]/g, '-');
-  const worktreePath = path.resolve(repoPath, '..', `${repoName}-wt-${taskId}`);
-  const branch = `feature/${taskId}`;
-
-  if (fs.existsSync(worktreePath)) {
-    console.log(`[AgentRunner] Worktree already exists: ${worktreePath}`);
-    return worktreePath;
-  }
-
-  try {
-    execSync(`git worktree add "${worktreePath}" -b ${branch}`, { cwd: repoPath, stdio: 'pipe' });
-  } catch {
-    // Branch may already exist from a previous run — add without -b
-    execSync(`git worktree add "${worktreePath}" ${branch}`, { cwd: repoPath, stdio: 'pipe' });
-  }
-
-  console.log(`[AgentRunner] Created worktree: ${worktreePath} (${branch})`);
-  return worktreePath;
-}
-
-function removeWorktree(worktreePath, repoPath) {
-  try {
-    execSync(`git worktree remove --force "${worktreePath}"`, { cwd: repoPath || PROJECT_ROOT, stdio: 'pipe' });
-    console.log(`[AgentRunner] Removed worktree: ${worktreePath}`);
-  } catch (err) {
-    console.error(`[AgentRunner] Failed to remove worktree ${worktreePath}:`, err.message);
-  }
-}
-
-
-// Lazy-init so dotenv has time to load before we read the key
-let _client = null;
-function getClient() {
-  if (!_client) {
-    if (!process.env.ANTHROPIC_API_KEY) {
-      throw new Error('ANTHROPIC_API_KEY is not set in server/.env');
-    }
-    _client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
-  }
-  return _client;
 }
 
 // Model + thinking for every messages.create — both come from the agent, falling back
@@ -398,97 +324,14 @@ function cachedSystem(text) {
   return text ? [{ type: 'text', text, cache_control: { type: 'ephemeral' } }] : text;
 }
 
-// Per-dispatch API usage, set up by dispatch() and read by createMessage() — so every
-// call any handler makes is counted and budget-checked without each call site doing it.
-const usageStore = new AsyncLocalStorage();
-
-function newUsageMeter(budgetUsd) {
-  return { calls: 0, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, cost_usd: 0, budget_usd: budgetUsd ?? null, tools: [] };
-}
-
-class CostLimitError extends Error {
-  constructor(budget) {
-    super(`Stopped: this run reached its cost limit of $${budget.toFixed(2)}.`);
-    this.isCostLimit = true;
-  }
-}
-
-// Every model call goes through here. The limit is checked BEFORE a call, so the
-// response already paid for is still used; the next call is the one that's refused.
-async function createMessage(params, options) {
-  const meter = usageStore.getStore();
-  if (meter?.budget_usd != null && meter.cost_usd >= meter.budget_usd) throw new CostLimitError(meter.budget_usd);
-  // No caching on a run's first call: writing the cache costs 25% extra and only pays
-  // back if a later call reads it — and most runs are now a single call. Caching starts
-  // from the second call, when the conversation is being re-sent.
-  if (meter && meter.calls === 0) params = withoutCaching(params);
-  params = withoutUnusedHookTool(params);
-  const response = await getClient().messages.create(params, options);
-  if (meter) {
-    const u = response.usage || {};
-    meter.calls++;
-    meter.input_tokens += u.input_tokens || 0;
-    meter.output_tokens += u.output_tokens || 0;
-    meter.cache_read_tokens += u.cache_read_input_tokens || 0;
-    meter.cache_write_tokens += u.cache_creation_input_tokens || 0;
-    meter.cost_usd += costUsd(params.model, u);
-    cleanLeakedMarkup(response);
-    // Which tools each call asked for — the answer to "why did this take N calls?"
-    const asked = (response.content || []).filter(b => b.type === 'tool_use')
-      .map(b => `${b.name}${b.input?.command ? `: ${b.input.command}` : b.input?.path ? `: ${b.input.path}` : ''}`.slice(0, 120));
-    meter.tools.push(asked.length ? asked : ['(no tool)']);
-  }
-  return response;
-}
-
-// invoke_action_hook is the biggest tool definition and is only usable when the
-// instructions name an action (`_notify_all_`) — so it's sent only then.
-function withoutUnusedHookTool(params) {
-  if (!params.tools?.some(t => t.name === ACTION_HOOK_TOOL.name)) return params;
-  const system = Array.isArray(params.system) ? params.system.map(b => b.text).join('\n') : params.system || '';
-  if (hooksNamedIn(`${system}\n${JSON.stringify(params.messages?.[0]?.content ?? '')}`).length) return params;
-  return { ...params, tools: params.tools.filter(t => t.name !== ACTION_HOOK_TOOL.name) };
-}
-
-// With thinking off, models sometimes leak fragments of their tool-call markup into a
-// text field (a summary ending in `</summary></invoke>`). Cleaned only in the prose
-// fields people read — never in file content, where such tags can be real HTML.
-const PROSE_FIELDS = ['summary', 'reason', 'message'];
-const LEAKED_MARKUP = /<\/?(?:invoke|parameter|function_calls|summary|reason|message)\b[^>]*>/g;
-function cleanLeakedMarkup(response) {
-  for (const block of response.content || []) {
-    if (block.type !== 'tool_use' || !block.input) continue;
-    for (const field of PROSE_FIELDS) {
-      if (typeof block.input[field] === 'string') block.input[field] = block.input[field].replace(LEAKED_MARKUP, '').trim();
-    }
-  }
-}
-
-function withoutCaching(params) {
-  const { cache_control, ...rest } = params;
-  if (Array.isArray(rest.system)) rest.system = rest.system.map(({ cache_control: _, ...b }) => b);
-  return rest;
-}
-
-function stopReason(err, what) {
-  return err?.isCostLimit ? err.message : `API error during ${what}: ${describeApiError(err)}`;
-}
-
 // Tool output is re-sent on every later turn, so one noisy command (a 2 MB npm log,
 // a lockfile read) would be re-billed for the rest of the run. Keep the head, which
 // is where the answer usually is, and say that it was cut.
 const TOOL_RESULT_MAX_CHARS = 10000;
-function clipToolResult(text) {
-  if (text.length <= TOOL_RESULT_MAX_CHARS) return text;
-  return `${text.slice(0, TOOL_RESULT_MAX_CHARS)}\n…[output cut: ${text.length - TOOL_RESULT_MAX_CHARS} more characters not shown]`;
-}
-
-// The Anthropic SDK's own err.message is `${status} ${rawJsonBody}` — technically
-// accurate but reads as noise (or worse, looks like real task output) anywhere it
-// gets surfaced to a human, e.g. a task's human_action_reason or a log entry. The
-// SDK separately exposes the parsed body at err.error.error.message; prefer that.
-function describeApiError(err) {
-  return err?.error?.error?.message || err?.message || 'Unknown error';
+const DOCUMENT_MAX_CHARS = 60000;
+function clipToolResult(text, max = TOOL_RESULT_MAX_CHARS) {
+  if (text.length <= max) return text;
+  return `${text.slice(0, max)}\n…[output cut: ${text.length - max} more characters not shown]`;
 }
 
 const CHECKLIST_ITEM_SCHEMA = {
@@ -508,13 +351,13 @@ const CHECKLIST_ITEM_SCHEMA = {
 const CLARIFICATION_TOOLS = [
   {
     name: 'ask_question',
-    description: 'Send a clarifying message to the human. Lead with a one-sentence summary of what you understand is being built. Then list open questions as a numbered list — ask everything at once on first contact. On follow-up: ask at most ONE targeted question. Always provide the updated checklist with resolved items marked. Checklist items must be plain client-friendly decisions, not technical steps. If the task seems large, include a task breakdown suggestion in the message.',
+    description: 'Ask the human everything that is still open, in one message. Always provide the updated checklist with resolved items marked.',
     input_schema: {
       type: 'object',
       properties: {
         question: {
           type: 'string',
-          description: 'Your message to the human. On first contact write all questions as a numbered list: "1. ... 2. ... 3. ...". On follow-up write one focused question only.'
+          description: 'Your message to the human, with the questions as a numbered list: "1. ... 2. ... 3. ...".'
         },
         checklist: {
           type: 'array',
@@ -527,27 +370,27 @@ const CLARIFICATION_TOOLS = [
   },
   {
     name: 'approve_task',
-    description: 'Approve the task when ALL checklist items are resolved and you are fully satisfied it is ready for a developer.',
+    description: 'Approve the task when ALL checklist items are resolved and the work can start.',
     input_schema: {
       type: 'object',
       properties: {
         comment: {
           type: 'string',
-          description: "A clear requirements summary written so both the client and developer can understand it. Structure it as: **What to build** (plain description of the feature), **Key decisions** (what was agreed during planning), **Done when** (concrete acceptance criteria). Keep it concise — 3-6 bullet points max."
+          description: "A clear requirements summary written so both the client and the person doing the work can understand it. Structure it as: **What to deliver** (one plain sentence), **Key decisions** (what was agreed during planning), **Done when** (concrete acceptance criteria). Keep it concise — 3-6 bullet points max."
         },
         acceptance_criteria: {
           type: 'string',
-          description: "Concrete, testable acceptance scenarios derived from the Done-when bullets. Write as a bullet list — each item should be independently verifiable (e.g. '• Clicking Makeup in nav opens the category page with Lips, Eyes, Face subcategories'). These will be saved as the task's acceptance criteria and used by whichever runner validates the work later."
+          description: "Concrete, testable acceptance scenarios derived from the Done-when bullets. Write as a bullet list — each item should be independently verifiable. These will be saved as the task's acceptance criteria and used by whichever runner validates the work later."
         },
         priority: {
           type: 'string',
           enum: ['low', 'medium', 'high', 'critical'],
-          description: "Your assessment of how urgent this task is for the business. critical = blocks the product or revenue; high = important soon; medium = planned improvement; low = nice-to-have."
+          description: "Your assessment of how urgent this task is for the business. critical = blocks the business; high = important soon; medium = planned improvement; low = nice-to-have."
         },
         complexity: {
           type: 'string',
           enum: ['low', 'medium', 'high'],
-          description: "Your estimate of implementation effort/risk. low = simple isolated change; medium = touches multiple areas or has moderate risk; high = significant architectural change, cross-cutting concerns, or high uncertainty."
+          description: "Your estimate of effort and risk. low = simple and isolated; medium = touches several areas or has moderate risk; high = extensive work or high uncertainty."
         },
         checklist: {
           type: 'array',
@@ -633,7 +476,7 @@ If nothing genuinely reusable was learned in this conversation, omit this field 
 
 // Reads an instruction file. Returns '' if missing — instruction files are ADDITIVE
 // PERSONALITY, never required for the runner to function. Missing is logged once so
-// it's visible to operators, but the agent runs fine via the baked-in baseline below.
+// it's visible to operators, but the agent runs fine without it.
 const _warnedMissing = new Set();
 function readFile(filePath, subscriptionId, projectId) {
   if (!filePath) return '';
@@ -644,7 +487,7 @@ function readFile(filePath, subscriptionId, projectId) {
     const key = `${filePath}|${subscriptionId || ''}|${projectId || ''}`;
     if (!_warnedMissing.has(key)) {
       _warnedMissing.add(key);
-      console.warn(`[AgentRunner] Personality file not found: ${filePath} (sub=${subscriptionId}, proj=${projectId}). Runner will continue using the baked-in baseline + any other available context layers.`);
+      console.warn(`[AgentRunner] Personality file not found: ${filePath} (sub=${subscriptionId}, proj=${projectId}). Runner will continue with the other context layers.`);
     }
     return '';
   }
@@ -699,36 +542,36 @@ function safeListMd(folder, excludeBasenames = new Set()) {
   } catch { return []; }
 }
 
-// Build the context block that goes into every agent's initial user message.
+// Build the context files that go into every agent's system prompt.
 // Sources, all optional, all dedup'd:
 //   1. Global files (APP-AGENT.md). AutoKan's own README.md used to be added for coder
 //      capabilities — it describes AutoKan, not the board's project, and was re-billed
 //      on every turn of every coding/testing run; coders read the project's own files.
 //   2. Capability docs — docs/ files mapped to the agent's capability via
-//      context_docs in runners.json (every app agent gets docs/rules.md)
+//      context_docs in runners.json (every app agent gets the rules)
 //   3. Workspace context — auto-scan top-level .md in instructions/{sub}/
-//      (excluding runner personality files — those go into the system prompt)
+//      (excluding runner personality files — those are added as the agent's role)
 //   4. Board context — auto-scan top-level .md in instructions/{sub}/{proj}/
 function buildContextBlock(agent, subscriptionId, projectId) {
-  const sections = [];
+  const context = { global: [], workspace: [], board: [] };
   const includedAbsPaths = new Set();
 
-  function pushFromAbs(absPath, label) {
+  function pushFromAbs(group, absPath, label) {
     if (includedAbsPaths.has(absPath)) return;
     const content = readAbs(absPath);
     if (!content) return;
     includedAbsPaths.add(absPath);
-    sections.push(`## [${label}]\n${content}`);
+    context[group].push(`## [${label}]\n${content}`);
   }
 
   // 1. Global files
-  pushFromAbs(path.join(PROJECT_ROOT, 'APP-AGENT.md'), 'APP-AGENT');
+  pushFromAbs('global', path.join(PROJECT_ROOT, 'APP-AGENT.md'), 'APP-AGENT');
 
-  // 2. Capability docs mapped in runners.json (context_docs) — e.g. docs/rules.md
+  // 2. Capability docs mapped in runners.json (context_docs)
   const capability = getAgentCapability(agent);
   const capDef = capability ? runnersRegistry.capabilities.find(c => c.id === capability) : null;
   for (const docPath of (capDef?.context_docs || [])) {
-    pushFromAbs(path.join(PROJECT_ROOT, docPath), path.basename(docPath, '.md').toUpperCase());
+    pushFromAbs('global', path.join(PROJECT_ROOT, docPath), path.basename(docPath, '.md').toUpperCase());
   }
 
   // 3. Workspace context (subscription-level)
@@ -736,6 +579,7 @@ function buildContextBlock(agent, subscriptionId, projectId) {
     const workspaceFolder = path.join(PROJECT_ROOT, 'instructions', subscriptionId);
     for (const fileName of safeListMd(workspaceFolder, RUNNER_PERSONALITY_BASENAMES)) {
       pushFromAbs(
+        'workspace',
         path.join(workspaceFolder, fileName),
         `WORKSPACE/${fileName.replace('.md', '').toUpperCase()}`,
       );
@@ -769,31 +613,22 @@ function buildContextBlock(agent, subscriptionId, projectId) {
       // front matter both mean "visible to everyone", same as client.md/project.md.
       if (allowed && allowed.length && (!agentCap || !allowed.includes(agentCap))) continue;
       includedAbsPaths.add(absPath);
-      if (body) sections.push(`## [BOARD/${fileName.replace('.md', '').toUpperCase()}]\n${body}`);
+      if (body) context.board.push(`## [BOARD/${fileName.replace('.md', '').toUpperCase()}]\n${body}`);
     }
   }
 
-  return sections.join('\n\n---\n\n');
-}
-
-// Minimal baked-in baseline. Used when ALL personality layers are missing or empty —
-// guarantees the model always has something identifying its role. The agent's own
-// system_prompt and the template's fallback are ADDITIVE personality on top.
-function bakedBaseline(runner) {
-  const cap = runner?.capability || 'agent';
-  const col = runner?.column || 'this column';
-  return `You are an agent operating in AutoKan. Your assigned capability is "${cap}" and you have been triggered because a task landed in ${col}. Use the tools provided to do your job, escalate via request_human when uncertain, and don't fake completion. The personality and methodology guidance in your system prompt is additive context — if any of it appears missing, fall back to honest, careful default behaviour for your capability.`;
+  return context;
 }
 
 function buildSystemPrompt(agent, runner, subscriptionId, projectId) {
   // Personality file: runner's wins when present (defines the flow for this
   // capability+column pair). Falls back to the agent's. Both are OPTIONAL —
-  // missing files yield '' and the baseline below ensures we still have a system prompt.
+  // missing files yield '' and the other layers still apply.
   const personalityFile = runner?.personality_file || agent.personality_file || '';
   const fileContent = readFile(personalityFile, subscriptionId, projectId);
 
-  // Per-agent personality (layer 6): the agent's own system_prompt always applies
-  // when set. Template personality (layer 5) is fetched fresh from agent_templates
+  // Per-agent personality (layer 7): the agent's own system_prompt always applies
+  // when set. Template personality is fetched fresh from agent_templates
   // (so template edits propagate) and used as the fallback for agents created from
   // a template that haven't customised. No dependency on is_template — a from-scratch
   // agent's own system_prompt is honoured too.
@@ -805,12 +640,35 @@ function buildSystemPrompt(agent, runner, subscriptionId, projectId) {
   }
   const agentPersonality = agent.system_prompt || templatePersonality || '';
 
-  // Assemble: agent personality + capability personality (file). Both optional.
-  const layered = [agentPersonality, fileContent].filter(Boolean).join('\n\n---\n\n');
+  const context = buildContextBlock(agent, subscriptionId, projectId);
 
-  // If absolutely nothing came through, fall back to the baked-in baseline so the
-  // model always has SOMETHING identifying its role and stance.
-  return layered || bakedBaseline(runner);
+  return [
+    ...context.global,
+    fileContent && `## [ROLE]\n${fileContent}`,
+    ...context.workspace,
+    ...context.board,
+    agentPersonality && `## [AGENT]\n${agentPersonality}`,
+  ].filter(Boolean).join('\n\n---\n\n');
+}
+
+const HISTORY_MAX_ENTRIES = 20;
+const HISTORY_ENTRY_MAX_CHARS = 2000;
+
+function taskHistory(db, taskId) {
+  const entries = db.prepare(`
+    SELECT 'Person' AS who, content AS text, created_at, 1 AS position FROM task_comments WHERE task_id = ?
+    UNION ALL
+    SELECT CASE action WHEN 'human_rejected' THEN 'Person' ELSE 'Agent' END, message, created_at, 0 FROM task_logs
+    WHERE task_id = ? AND action IN ('human_action_requested', 'tests_failed', 'human_rejected')
+    ORDER BY created_at DESC, position DESC LIMIT ${HISTORY_MAX_ENTRIES}
+  `).all(taskId, taskId).reverse();
+  if (!entries.length) return '';
+  return [
+    '\n## Comments and earlier stops',
+    'Oldest first. If a person has changed or answered something here, that applies.',
+    ...entries.map(e => `- ${e.who}: ${clipToolResult((e.text || '').replace(/@\[([^\]]+)\]\([^)]+\)/g, '@$1'), HISTORY_ENTRY_MAX_CHARS)}`),
+    '',
+  ].join('\n');
 }
 
 async function runClarifyAndApprove(task, agent, runner) {
@@ -832,7 +690,6 @@ async function runClarifyAndApprove(task, agent, runner) {
   const project = task.project_id ? db.prepare('SELECT subscription_id FROM projects WHERE id = ?').get(task.project_id) : null;
   const subscriptionId = project?.subscription_id || null;
   const systemPrompt = buildSystemPrompt(agent, runner, subscriptionId, task.project_id);
-  const contextBlock = buildContextBlock(agent, subscriptionId, task.project_id);
 
   // Build a clear picture of the task + conversation so far
   const conversationText = conversationLogs.length === 0
@@ -872,13 +729,13 @@ async function runClarifyAndApprove(task, agent, runner) {
   });
 
   const userMessage = [
-    contextBlock ? `## Context Files\n${contextBlock}` : '',
     `## Task to Review`,
     `ID: ${task.id}`,
     `Title: ${task.title}`,
     `Description: ${task.description || '(no description provided)'}`,
     `Acceptance Criteria: ${task.acceptance_criteria || '(none)'}`,
     `Priority: ${task.priority} | Complexity: ${task.complexity}`,
+    taskHistory(db, task.id),
     ``,
     `## Planning Conversation So Far`,
     conversationText,
@@ -906,30 +763,25 @@ async function runClarifyAndApprove(task, agent, runner) {
   let response;
   const baseMessages = [{ role: 'user', content: userMessage }];
   for (let attempt = 1; attempt <= 2; attempt++) {
-    try {
-      response = await createMessage({
-        ...modelParams(agent, runner),
-        // Was 1024, then 4096. Raised to match the coder/tester handlers because
-        // this handler is single-shot: unlike them it never loops on tool results,
-        // so the model has exactly one turn in which to emit BOTH its outcome tool
-        // and any action hook its instructions asked for. Budget spent on internal
-        // reasoning came out of that same turn, and a run that reached approve_task
-        // and stopped left the hook silently uncalled — the same model succeeding on
-        // some runs and not others. More room is not a guarantee here, it just
-        // removes one cause; the single-turn shape is the real constraint.
-        max_tokens: 8192,
-        system: cachedSystem(systemPrompt),
-        tools: getToolSet(runner),
-        messages: attempt === 1 ? baseMessages : [
-          ...baseMessages,
-          { role: 'assistant', content: response.content },
-          { role: 'user', content: `Your last response called ${outcomeBlockOf(response)?.name} but left its "${REQUIRED_FIELD_BY_TOOL[outcomeBlockOf(response)?.name]}" field empty. Respond again with real, substantive content — do not call the tool with an empty or missing value.` },
-        ],
-      });
-    } catch (err) {
-      console.error(`[AgentRunner][${runner.id}][${taskId}] API error:`, err.message);
-      return;
-    }
+    response = await withHardTimeout((signal) => createMessage({
+      ...modelParams(agent, runner),
+      // Was 1024, then 4096. Raised to match the coder/tester handlers because
+      // this handler is single-shot: unlike them it never loops on tool results,
+      // so the model has exactly one turn in which to emit BOTH its outcome tool
+      // and any action hook its instructions asked for. Budget spent on internal
+      // reasoning came out of that same turn, and a run that reached approve_task
+      // and stopped left the hook silently uncalled — the same model succeeding on
+      // some runs and not others. More room is not a guarantee here, it just
+      // removes one cause; the single-turn shape is the real constraint.
+      max_tokens: 8192,
+      system: cachedSystem(systemPrompt),
+      tools: getToolSet(runner),
+      messages: attempt === 1 ? baseMessages : [
+        ...baseMessages,
+        { role: 'assistant', content: response.content },
+        { role: 'user', content: `Your last response called ${outcomeBlockOf(response)?.name} but left its "${REQUIRED_FIELD_BY_TOOL[outcomeBlockOf(response)?.name]}" field empty. Respond again with real, substantive content — do not call the tool with an empty or missing value.` },
+      ],
+    }, { signal }), API_TIMEOUT_MS, 'API call');
     if (isSubstantive(response)) break;
     console.warn(`[AgentRunner][${runner.id}][${taskId}] attempt ${attempt} returned an empty ${outcomeBlockOf(response)?.name} payload${attempt < 2 ? ' — retrying' : ' — giving up, falling back to a placeholder'}`);
   }
@@ -1035,13 +887,13 @@ async function runClarifyAndApprove(task, agent, runner) {
   // did before, and this cannot become a loop.
   const calledHook = response.content.some(b => b.type === 'tool_use' && b.name === 'invoke_action_hook');
   const outcomeFired = outcomeBlockOf(response);
-  const expectedHooks = hooksNamedIn(systemPrompt + '\n' + contextBlock);
+  const expectedHooks = hooksNamedIn(`${systemPrompt}\n${userMessage}`);
   if (outcomeFired && !calledHook && expectedHooks.length) {
     try {
       const toolResults = response.content
         .filter(b => b.type === 'tool_use')
         .map(b => ({ type: 'tool_result', tool_use_id: b.id, content: JSON.stringify({ success: true }) }));
-      const followUp = await createMessage({
+      const followUp = await withHardTimeout((signal) => createMessage({
         ...modelParams(agent, runner),
         max_tokens: 4096,
         system: cachedSystem(systemPrompt),
@@ -1054,7 +906,7 @@ async function runClarifyAndApprove(task, agent, runner) {
             { type: 'text', text: 'Your instructions reference the action ' + expectedHooks.map(h => '_' + h + '_').join(', ') + ', which you have not invoked for this task. If the trigger condition in your instructions is met, invoke it now. If it does not apply, reply briefly saying so and call nothing.' },
           ] },
         ],
-      });
+      }, { signal }), API_TIMEOUT_MS, 'API call');
       for (const block of followUp.content) {
         // Only hooks are honoured here — the task outcome was already decided above,
         // and a second outcome tool in this turn must not be allowed to overwrite it.
@@ -1078,6 +930,8 @@ async function runClarifyAndApprove(task, agent, runner) {
       db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, message) VALUES (?, ?, ?, ?, ?)`)
         .run(uuidv4(), taskId, agent.id, 'pm_question', text);
       broadcastTask(db, taskId);
+    } else {
+      throw new Error('the AI returned an empty answer.');
     }
   }
 
@@ -1094,7 +948,7 @@ const CLIENT_DIR = path.join(PROJECT_ROOT, 'client');
 const IMPLEMENTATION_TOOLS = [
   {
     name: 'bash',
-    description: 'Execute a shell command (git, gh, npm, etc.). Working directory is the repo root.',
+    description: 'Execute a shell command (git, npm, etc.). Working directory is the project root.',
     input_schema: {
       type: 'object',
       properties: {
@@ -1109,7 +963,7 @@ const IMPLEMENTATION_TOOLS = [
     input_schema: {
       type: 'object',
       properties: {
-        path: { type: 'string', description: 'Path relative to the repo root (e.g. client/src/App.jsx)' }
+        path: { type: 'string', description: 'Path relative to the project root' }
       },
       required: ['path']
     }
@@ -1120,7 +974,7 @@ const IMPLEMENTATION_TOOLS = [
     input_schema: {
       type: 'object',
       properties: {
-        path: { type: 'string', description: 'Path relative to repo root' },
+        path: { type: 'string', description: 'Path relative to the project root' },
         content: { type: 'string', description: 'Full file content' }
       },
       required: ['path', 'content']
@@ -1140,11 +994,12 @@ const IMPLEMENTATION_TOOLS = [
   },
   {
     name: 'task_complete',
-    description: 'Call this after pushing the branch. The server will create the PR automatically and move the task to Human Action for review.',
+    description: 'Call this when the work is done. The server builds the project first; if that fails you get the error back and continue. Otherwise it creates the PR and moves the task on.',
     input_schema: {
       type: 'object',
       properties: {
-        summary: { type: 'string', description: 'A short plain-language summary for a project manager: what changed and why, in terms of the task and the product. No file or function names unless the reader needs them; no code.' }
+        summary: { type: 'string', description: 'A short plain-language summary for a project manager: what changed and why, in terms of the task and the product. No file or function names unless the reader needs them; no code.' },
+        target_branch: { type: 'string', description: "The branch your work should go to. Only if your instructions name another than the project's main branch." }
       },
       required: ['summary']
     }
@@ -1164,12 +1019,19 @@ const IMPLEMENTATION_TOOLS = [
 ];
 
 const BASH_FORBIDDEN = [
-  { pattern: /git\s+merge\b/, reason: 'Merging branches is not allowed — the server handles PR merging.' },
-  { pattern: /git\s+push\b(?!.*feature\/)/, reason: 'Only pushing to feature/* branches is allowed.' },
-  { pattern: /git\s+push\s+.*\b(master|main)\b/, reason: 'Pushing directly to master/main is not allowed.' },
+  { pattern: /(^|[;&|(\n])\s*gh(\.exe)?(\s|$)/, reason: 'The gh command is not allowed — the server handles pull requests.' },
 ];
 
-async function runBash(command, cwd = PROJECT_ROOT) {
+async function runAgentBash(command, cwd, { canPush = false, canPushShared = false, shared = new Set() } = {}) {
+  const targets = pushTargets(command);
+  if (!canPush && (!targets || targets.length)) return { success: false, output: 'BLOCKED: Pushing is not enabled for this task.' };
+  if (!targets) return { success: false, output: 'BLOCKED: Name the remote and the branch: git push -u origin <branch>.' };
+  const blocked = canPushShared ? null : targets.find(name => shared.has(name));
+  if (blocked) return { success: false, output: `BLOCKED: Pushing to ${blocked} is not enabled for this task. Push your own branch instead.` };
+  return { ...await runBash(command, cwd), targets };
+}
+
+async function runBash(command, cwd = PROJECT_ROOT, timeout = 60000) {
   for (const { pattern, reason } of BASH_FORBIDDEN) {
     if (pattern.test(command)) {
       return { success: false, output: `BLOCKED: ${reason}` };
@@ -1178,7 +1040,8 @@ async function runBash(command, cwd = PROJECT_ROOT) {
   try {
     const { stdout, stderr } = await execAsync(command, {
       cwd,
-      timeout: 60000,
+      env: { ...process.env, GIT_CEILING_DIRECTORIES: path.dirname(cwd) },
+      timeout,
       maxBuffer: 2 * 1024 * 1024
     });
     return { success: true, output: [stdout, stderr ? `STDERR: ${stderr}` : ''].filter(Boolean).join('\n').trim() };
@@ -1188,8 +1051,33 @@ async function runBash(command, cwd = PROJECT_ROOT) {
 }
 
 
+const BUILD_TIMEOUT_MS = 180000;
+const BUILD_OUTPUT_MAX = 4000;
+const MAX_FAILED_BUILDS = 3;
+
+async function installDependencies(workDir) {
+  let pkg;
+  try { pkg = JSON.parse(fs.readFileSync(path.join(workDir, 'package.json'), 'utf8')); } catch { return { success: true }; }
+  const needsInstall = (pkg.dependencies || pkg.devDependencies) && !fs.existsSync(path.join(workDir, 'node_modules'));
+  if (!needsInstall) return { success: true };
+  const hasLock = fs.existsSync(path.join(workDir, 'package-lock.json'));
+  return runBash(hasLock ? 'npm ci' : 'npm install --no-package-lock', workDir, BUILD_TIMEOUT_MS);
+}
+
+async function checkBuild(workDir) {
+  let pkg;
+  try { pkg = JSON.parse(fs.readFileSync(path.join(workDir, 'package.json'), 'utf8')); } catch { return { success: true }; }
+  if (!pkg.scripts?.build) return { success: true };
+  const install = await installDependencies(workDir);
+  if (!install.success) return { success: false, output: install.output.slice(-BUILD_OUTPUT_MAX) };
+  const build = await runBash('npm run build', workDir, BUILD_TIMEOUT_MS);
+  return { success: build.success, output: build.output.slice(-BUILD_OUTPUT_MAX) };
+}
+
 function readFileFromDir(relPath, baseDir) {
   try {
+    const rel = path.relative(baseDir, path.join(baseDir, relPath));
+    if (rel.startsWith('..') || path.isAbsolute(rel)) return '';
     return fs.readFileSync(path.join(baseDir, relPath), 'utf8');
   } catch {
     return '';
@@ -1210,6 +1098,16 @@ function listFilesInDir(relPath, baseDir) {
   }
 }
 
+function canReadForBoard(relPath, clientPath, subscriptionId, projectId) {
+  const roots = [path.join(PROJECT_ROOT, clientPath)];
+  if (subscriptionId && projectId) roots.push(path.join(PROJECT_ROOT, 'instructions', subscriptionId, projectId));
+  const target = path.resolve(PROJECT_ROOT, relPath || '');
+  return roots.some(root => {
+    const rel = path.relative(root, target);
+    return !rel.startsWith('..') && !path.isAbsolute(rel);
+  });
+}
+
 async function runImplementInWorktree(task, agent, runner) {
   const db = getDb();
   const taskId = task.id;
@@ -1228,20 +1126,35 @@ async function runImplementInWorktree(task, agent, runner) {
   // no repo still gets real edits — it just has no branch to isolate them on and
   // nowhere to push, so those steps are recorded instead of performed.
   const repo = detectRepo(repoPath);
+  const canPush = repo.hasRemote && shouldPerform(db, task, GIT_PUSH, EXTERNAL);
+
+  const canPushShared = canPush && shouldPerform(db, task, GIT_PUSH_SHARED);
+  const pushedShared = new Set();
 
   let worktreePath;
+  let branches;
+  let startCommit;
+  let resumed = false;
   if (runner.use_worktree && repo.isRepo) {
+    resumed = fs.existsSync(worktreePathFor(task.id, repoPath));
     try {
-      worktreePath = createWorktree(task.id, repoPath);
+      branches = await readBranches(task, repoPath, repo.hasRemote);
+      startCommit = branches.startCommit;
+      worktreePath = createWorktree(task.id, repoPath, branches);
     } catch (err) {
-      console.error(`[AgentRunner] Failed to create worktree for task ${taskId}:`, err.message);
-      db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, message) VALUES (?, ?, ?, ?, ?)`)
-        .run(uuidv4(), taskId, agent.id, 'note', `Worktree setup failed: ${err.message}`);
-      return;
+      throw new Error(`the project's git branch could not be set up. ${err.message}`);
     }
   }
   // Where the agent's bash/read/write actually land.
   const workDir = worktreePath || repoPath;
+  const saveBranch = () => db.prepare("UPDATE tasks SET metadata = json_set(COALESCE(metadata, '{}'), '$.branch', ?) WHERE id = ?").run(branches.own, taskId);
+  const rememberBranch = () => {
+    const current = currentBranch(workDir);
+    if (!current || current === branches.own || branches.shared.has(current)) return;
+    branches.own = current;
+    saveBranch();
+  };
+  if (worktreePath) rememberBranch();
 
   if (!repo.isRepo) {
     db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, message) VALUES (?, ?, ?, ?, ?)`)
@@ -1249,10 +1162,8 @@ async function runImplementInWorktree(task, agent, runner) {
         `${clientPath} is not a git repository — editing it directly. No branch isolation, and push/PR steps will be recorded rather than performed.`);
   }
   const systemPrompt = buildSystemPrompt(agent, runner, subscriptionId, task.project_id);
-  const contextBlock = buildContextBlock(agent, subscriptionId, task.project_id);
 
   const initialPrompt = [
-    contextBlock ? `## Context Files\n${contextBlock}` : '',
     `## Your Assigned Task`,
     `ID: ${task.id}`,
     `Title: ${task.title}`,
@@ -1260,13 +1171,16 @@ async function runImplementInWorktree(task, agent, runner) {
     `Acceptance Criteria: ${task.acceptance_criteria || '(none specified)'}`,
     `PM Brief: ${task.pm_review_comment || '(none — check task description)'}`,
     `Priority: ${task.priority} | Complexity: ${task.complexity}`,
+    taskHistory(db, task.id),
     ``,
-    loadRunnerPrompt('implement-in-worktree', workflowVarsFor(repo, task)),
+    resumed ? 'An earlier run on this task was interrupted. Its work is still in the folder: check it with `git status` and `git log`, then continue from there.\n' : '',
+    loadRunnerPrompt('implement-in-worktree', workflowVarsFor(repo, task, canPush, canPushShared, branches)),
   ].filter(Boolean).join('\n');
 
   const messages = [{ role: 'user', content: initialPrompt }];
 
   let completed = false;
+  let failedBuilds = 0;
   const MAX_ITERATIONS = runner.max_iterations || 30;
   // Wall-clock cap, independent of iteration count — same gap as produce_document
   // originally had (see its comment): a single stuck/slow turn, or a long chain of
@@ -1287,43 +1201,24 @@ async function runImplementInWorktree(task, agent, runner) {
         .run(uuidv4(), taskId, agent.id, 'moved', task.column_id, 'col_humanaction', reason);
       console.log(`[AgentRunner][${runner.id}][${taskId}] exceeded time limit → Human Action`);
       notifyHumanActionMembers(db, taskId, reason).catch(() => {});
-      if (worktreePath) removeWorktree(worktreePath, repoPath);
       broadcastTask(db, taskId);
       completed = true;
       break;
     }
 
     let response;
-    try {
-      response = await withHardTimeout((signal) => createMessage({
-        ...modelParams(agent, runner),
-        // Was 4096 — same class of bug as Planning's/Verify's (see their max_tokens
-        // comments): a model that spends part of its budget on internal reasoning
-        // before ever reaching a tool call can get cut off mid-"thinking", leaving a
-        // turn the API then rejects on the next call. Raised pre-emptively even
-        // though this handler hasn't hit it yet — same multi-turn tool-loop shape.
-        max_tokens: 8192,
-        system: cachedSystem(systemPrompt),
-        tools: getToolSet(runner),
-        messages,
-      }, { signal }), 150000, 'API call');
-    } catch (err) {
-      // Escalate with the specific error, then mark resolved so escalateStalled
-      // below doesn't escalate (and notify) a second time with a generic reason.
-      const reason = stopReason(err, 'implementation');
-      console.error(`[AgentRunner][${runner.id}][${taskId}] API error:`, err.message);
-      db.prepare('UPDATE tasks SET column_id = ?, requires_human_action = 1, human_action_reason = ? WHERE id = ?')
-        .run('col_humanaction', reason, taskId);
-      db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, message) VALUES (?, ?, ?, ?, ?)`)
-        .run(uuidv4(), taskId, agent.id, 'human_action_requested', reason);
-      db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, from_column, to_column, message) VALUES (?, ?, ?, ?, ?, ?, ?)`)
-        .run(uuidv4(), taskId, agent.id, 'moved', task.column_id, 'col_humanaction', reason);
-      notifyHumanActionMembers(db, taskId, reason).catch(() => {});
-      if (worktreePath) removeWorktree(worktreePath, repoPath);
-      broadcastTask(db, taskId);
-      completed = true;
-      break;
-    }
+    response = await withHardTimeout((signal) => createMessage({
+      ...modelParams(agent, runner),
+      // Was 4096 — same class of bug as Planning's/Verify's (see their max_tokens
+      // comments): a model that spends part of its budget on internal reasoning
+      // before ever reaching a tool call can get cut off mid-"thinking", leaving a
+      // turn the API then rejects on the next call. Raised pre-emptively even
+      // though this handler hasn't hit it yet — same multi-turn tool-loop shape.
+      max_tokens: 8192,
+      system: cachedSystem(systemPrompt),
+      tools: getToolSet(runner),
+      messages,
+    }, { signal }), API_TIMEOUT_MS, 'API call');
 
     messages.push({ role: 'assistant', content: response.content });
 
@@ -1333,15 +1228,21 @@ async function runImplementInWorktree(task, agent, runner) {
     if (!response.content.some(b => b.type === 'tool_use')) break;
 
     const toolResults = [];
+    let build = null;
 
     for (const block of response.content) {
       if (block.type !== 'tool_use') continue;
 
       let result;
 
+      if (block.name === 'task_complete') build = await checkBuild(workDir);
+
       if (block.name === 'bash') {
         console.log(`[AgentRunner][${runner.id}][${taskId}] bash: ${block.input.command}`);
-        result = await runBash(block.input.command, workDir);
+        const { targets = [], ...output } = await runAgentBash(block.input.command, workDir, { canPush, canPushShared, shared: branches?.shared });
+        result = output;
+        if (result.success) targets.filter(name => branches.shared.has(name)).forEach(name => pushedShared.add(name));
+        if (worktreePath && /\bgit\b/.test(block.input.command)) rememberBranch();
 
       } else if (block.name === 'read_file') {
         const content = readFileFromDir(block.input.path, workDir);
@@ -1361,8 +1262,28 @@ async function runImplementInWorktree(task, agent, runner) {
         broadcastTask(db, taskId);
         result = { success: true };
 
+      } else if (block.name === 'task_complete' && !build.success && ++failedBuilds >= MAX_FAILED_BUILDS) {
+        sendToHumanAction(db, task, agent, runner, `The project still does not build after ${failedBuilds} attempts. The agent could not fix it.`);
+        const unfinished = captureWork(workDir, repo, startCommit);
+        if (unfinished) {
+          db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, message) VALUES (?, ?, ?, ?, ?)`)
+            .run(uuidv4(), taskId, agent.id, 'work_captured', unfinished);
+        }
+        completed = true;
+        result = { error: 'The project does not build.' };
+
+      } else if (block.name === 'task_complete' && !build.success) {
+        db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, message) VALUES (?, ?, ?, ?, ?)`)
+          .run(uuidv4(), taskId, agent.id, 'note', 'The project does not build yet, so the agent keeps working.');
+        broadcastTask(db, taskId);
+        result = { error: 'The project does not build. Fix it and finish again, or call request_human if you cannot.', output: build.output };
+
       } else if (block.name === 'task_complete') {
         const { summary } = block.input;
+        const target = (block.input.target_branch || branches?.main || '').replace(/^origin\//, '');
+        const branch = worktreePath ? keepOnTaskBranch(workDir, branches) : null;
+        if (branch) saveBranch();
+        const pushedDirectly = pushedShared.has(target) && isOnRemote(workDir, target);
         const prBody = `## Summary\n${summary}\n\n## Task\n${task.title}\n\n${task.acceptance_criteria ? `## Acceptance Criteria\n${task.acceptance_criteria}` : ''}`.trim();
         // Two independent reasons a PR may not happen, and they mean different
         // things. The board's folder may simply have no remote to open one against
@@ -1371,37 +1292,48 @@ async function runImplementInWorktree(task, agent, runner) {
         // it for this run. Either way the branches below still execute: the
         // auto-merge → Testing vs. park-in-Human-Action split is real pipeline
         // behaviour and a coding benchmark exists to exercise it.
-        const prAllowed = repo.hasRemote && shouldPerform(db, task, PR_CREATE, EXTERNAL);
+        const prAllowed = canPush && !pushedDirectly && shouldPerform(db, task, PR_CREATE, EXTERNAL);
         if (!repo.hasRemote) {
           recordEffect(db, taskId, agent.id, PR_CREATE,
             `no remote configured for ${clientPath} — nowhere to open "[${taskId}] ${task.title}"`);
         }
+        if (repo.hasRemote && !canPush) recordEffect(db, taskId, agent.id, GIT_PUSH, `push ${branch}`);
+        const mergeEnabled = !repo.hasRemote || (countsAsPerformed(db, task, PR_CREATE, EXTERNAL)
+          && countsAsPerformed(db, task, GIT_PUSH, EXTERNAL) && countsAsPerformed(db, task, PR_MERGE, EXTERNAL));
         let pr;
         if (prAllowed) {
           pr = await createGithubPr({
             title: `[${taskId}] ${task.title}`,
             body: prBody,
-            head: `feature/${taskId}`,
+            head: branch,
+            base: target,
             repoPath,
           });
         } else {
-          if (repo.hasRemote) {
-            recordEffect(db, taskId, agent.id, PR_CREATE, `open PR "[${taskId}] ${task.title}" from feature/${taskId}`);
+          if (repo.hasRemote && !pushedDirectly) {
+            recordEffect(db, taskId, agent.id, PR_CREATE, `open PR "[${taskId}] ${task.title}" from ${branch} to ${target}`);
           }
           pr = { url: `local://task/${taskId}`, number: null };
         }
         const pr_url = pr ? pr.url : '';
 
-        if (task.auto_complete && pr) {
+        if (pushedDirectly) {
+          db.prepare('UPDATE tasks SET progress = 100, column_id = ?, requires_human_action = 0, human_action_reason = NULL WHERE id = ?')
+            .run('col_testing', taskId);
+          db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, message) VALUES (?, ?, ?, ?, ?)`)
+            .run(uuidv4(), taskId, agent.id, 'pr_created', `Pushed straight to ${target}, without a pull request.`);
+          db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, from_column, to_column, message) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+            .run(uuidv4(), taskId, agent.id, 'moved', 'col_inprogress', 'col_testing', `Pushed to ${target} — moved to Testing`);
+        } else if (task.auto_complete && pr && mergeEnabled) {
           // Auto-complete: merge PR immediately, move straight to Testing.
           // Merging is the one irreversible step in this flow — a benchmark must
-          // never land probe code on master — so when suppressed it is recorded
+          // never land probe code on a shared branch — so when suppressed it is recorded
           // and reported as merged, keeping the Testing transition exercised.
           let merged;
           if (prAllowed && pr.number && shouldPerform(db, task, PR_MERGE, EXTERNAL)) {
             merged = await mergeGithubPr(pr.number, repoPath);
           } else {
-            recordEffect(db, taskId, agent.id, PR_MERGE, `merge PR for ${taskId} into master`);
+            recordEffect(db, taskId, agent.id, PR_MERGE, `merge PR for ${taskId} into ${target || 'the project'}`);
             merged = true;
           }
           const targetCol = merged ? 'col_testing' : 'col_humanaction';
@@ -1425,7 +1357,7 @@ async function runImplementInWorktree(task, agent, runner) {
           notifyHumanActionMembers(db, taskId, 'PR ready for review').catch(() => {});
         }
         broadcastTask(db, taskId);
-        const changed = captureWork(workDir, repo);
+        const changed = captureWork(workDir, repo, startCommit);
         if (changed) {
           db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, message) VALUES (?, ?, ?, ?, ?)`)
             .run(uuidv4(), taskId, agent.id, 'work_captured', changed);
@@ -1435,21 +1367,17 @@ async function runImplementInWorktree(task, agent, runner) {
         result = { success: true, pr_url };
 
       } else if (block.name === 'request_human') {
-        const { reason } = block.input;
-        db.prepare('UPDATE tasks SET column_id = ? WHERE id = ?').run('col_humanaction', taskId);
-        db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, message) VALUES (?, ?, ?, ?, ?)`)
-          .run(uuidv4(), taskId, agent.id, 'human_action_requested', reason);
-        console.log(`[AgentRunner][${runner.id}][${taskId}] requested human: ${reason}`);
-        notifyHumanActionMembers(db, taskId, reason).catch(() => {});
-        broadcastTask(db, taskId);
-        const wip = captureWork(workDir, repo);
+        sendToHumanAction(db, task, agent, runner, block.input.reason);
+        const wip = captureWork(workDir, repo, startCommit);
         if (wip) {
           db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, message) VALUES (?, ?, ?, ?, ?)`)
             .run(uuidv4(), taskId, agent.id, 'work_captured', wip);
         }
         completed = true; // stop the loop; human must resume
-        if (worktreePath) removeWorktree(worktreePath, repoPath);
         result = { success: true };
+
+      } else if (block.name === 'invoke_action_hook' && build && !build.success) {
+        result = { error: 'Not performed: the project does not build, so the task is not complete.' };
 
       } else if (block.name === 'invoke_action_hook') {
         const { action, params } = block.input;
@@ -1469,14 +1397,13 @@ async function runImplementInWorktree(task, agent, runner) {
   }
 
   // Fell out of the loop with no outcome tool called — do not leave this silent.
-  if (!completed) escalateStalled(task, agent, runner, { worktreePath, repoPath });
+  if (!completed) escalateStalled(task, agent, runner);
 }
 
 // ---------------------------------------------------------------------------
 // Handler: test_with_retry
 // Iterative test-validation loop. Runs the test suite, writes additional
-// tests if coverage is missing, and either passes the task forward or
-// retries once before escalating to human.
+// tests if coverage is missing, and always hands the result to a human.
 // ---------------------------------------------------------------------------
 
 const TESTING_TOOLS = [
@@ -1597,7 +1524,7 @@ async function prepareTestContext(workDir, task) {
   };
 }
 
-const FAILURE_SUMMARY_TOOLS = new Set(['read_file', 'task_complete']);
+const SCRIPT_VERDICT_TOOLS = new Set(['read_file', 'task_complete', 'invoke_action_hook']);
 
 function recordTestsPassed(db, task, agent, runner, summary) {
   db.prepare('UPDATE tasks SET progress = 100, column_id = ? WHERE id = ?').run('col_humanaction', task.id);
@@ -1610,7 +1537,7 @@ function recordTestsPassed(db, task, agent, runner, summary) {
   broadcastTask(db, task.id);
 }
 
-function requestHumanForTests(db, task, agent, runner, reason) {
+function sendToHumanAction(db, task, agent, runner, reason) {
   db.prepare('UPDATE tasks SET column_id = ?, requires_human_action = 1, human_action_reason = ? WHERE id = ?')
     .run('col_humanaction', reason, task.id);
   db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, message) VALUES (?, ?, ?, ?, ?)`)
@@ -1623,38 +1550,51 @@ function requestHumanForTests(db, task, agent, runner, reason) {
 }
 
 async function runTestWithRetry(task, agent, runner) {
-  const db = getDb();
-  const taskId = task.id;
-
   // Same move as the Coder: test the BOARD's project, not AutoKan. This handler
   // used to run npm test in AutoKan's own root, which meant it exercised the
   // platform rather than the code the Coder had just written.
   const linkCheck = requireLinkedClientPath(task, agent, runner);
   if (!linkCheck.ok) return;
-  const { subscriptionId, clientPath } = linkCheck;
-  const workDir = path.join(PROJECT_ROOT, clientPath);
-  const systemPrompt = buildSystemPrompt(agent, runner, subscriptionId, task.project_id);
-  const contextBlock = buildContextBlock(agent, subscriptionId, task.project_id);
+  const repoPath = path.join(PROJECT_ROOT, linkCheck.clientPath);
+  const checkout = await checkoutForTesting(task, repoPath);
+  if (!checkout) return runTests(task, agent, runner, linkCheck.subscriptionId, repoPath);
 
-  const metadata = JSON.parse(task.metadata || '{}');
-  const retryCount = metadata.test_retry_count || 0;
-  const prepared = await prepareTestContext(workDir, task);
-  const summarizeFailuresOnly = !!runner.model_on_fail_only;
-  const resultPrefix = summarizeFailuresOnly ? `${prepared.result} ` : '';
-
-  if (summarizeFailuresOnly) {
-    if (!prepared.runs.length) {
-      requestHumanForTests(db, task, agent, runner, prepared.result);
-      return;
+  const db = getDb();
+  const note = (message) => db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, message) VALUES (?, ?, ?, ?, ?)`)
+    .run(uuidv4(), task.id, agent.id, 'note', message);
+  const newTests = [];
+  try {
+    note("Testing the code from this task's own branch.");
+    const install = await installDependencies(checkout.dir);
+    if (!install.success) {
+      console.error('[AgentRunner] npm install failed:', install.output);
+      throw new Error("the project's packages could not be installed, so no tests were run. Run npm install in the project to see why.");
     }
-    if (prepared.runs.every(r => r.success)) {
-      recordTestsPassed(db, task, agent, runner, prepared.result);
-      return;
+    await runTests(task, agent, runner, linkCheck.subscriptionId, checkout.dir, newTests);
+  } finally {
+    try {
+      saveNewTests(task, checkout, newTests);
+    } catch (err) {
+      console.error(`[AgentRunner][${runner.id}][${task.id}] could not save new tests:`, err.message);
+      note("The tests the agent wrote could not be saved on the task's branch.");
     }
+    removeTestCheckout(checkout.dir, repoPath);
   }
+}
+
+async function runTests(task, agent, runner, subscriptionId, workDir, newTests = []) {
+  const db = getDb();
+  const taskId = task.id;
+  const systemPrompt = buildSystemPrompt(agent, runner, subscriptionId, task.project_id);
+
+  const prepared = await prepareTestContext(workDir, task);
+  const scriptsDecide = !!runner.verdict_from_scripts;
+  const testsFound = prepared.runs.length > 0;
+  const scriptsPassed = testsFound && prepared.runs.every(r => r.success);
+  const scriptsFailed = testsFound && !scriptsPassed;
+  const resultPrefix = scriptsDecide ? `${prepared.result} ` : '';
 
   const initialPrompt = [
-    contextBlock ? `## Context Files\n${contextBlock}` : '',
     `## Your Assigned Task`,
     `ID: ${task.id}`,
     `Title: ${task.title}`,
@@ -1662,21 +1602,21 @@ async function runTestWithRetry(task, agent, runner) {
     `Acceptance Criteria: ${task.acceptance_criteria || '(none specified)'}`,
     `PM Brief: ${task.pm_review_comment || '(none)'}`,
     `Priority: ${task.priority} | Complexity: ${task.complexity}`,
-    retryCount > 0 ? `\n⚠️ This is retry #${retryCount} — the previous test run failed.` : '',
+    taskHistory(db, task.id),
     ``,
-    prepared.text,
+    scriptsDecide ? `## Test result\n${prepared.result}\n` : '',
+    !scriptsDecide || scriptsFailed ? prepared.text : '',
     ``,
-    loadRunnerPrompt(summarizeFailuresOnly ? 'test-failure-summary' : 'test-with-retry'),
+    loadRunnerPrompt(scriptsDecide ? 'test-result' : 'test-with-retry'),
   ].filter(Boolean).join('\n');
-  const tools = summarizeFailuresOnly
-    ? getToolSet(runner).filter(t => FAILURE_SUMMARY_TOOLS.has(t.name))
+  const tools = scriptsDecide
+    ? getToolSet(runner).filter(t => SCRIPT_VERDICT_TOOLS.has(t.name))
     : getToolSet(runner);
 
   const messages = [{ role: 'user', content: initialPrompt }];
 
   let completed = false;
   const MAX_ITERATIONS = runner.max_iterations || 30;
-  const MAX_RETRIES = runner.max_retries ?? 1;
   // Wall-clock cap, independent of iteration count — same gap produce_document/
   // verify_document already close (see produce_document's comment). Shorter than
   // the Coder's 8 min: this handler runs an existing suite or writes a small,
@@ -1687,7 +1627,7 @@ async function runTestWithRetry(task, agent, runner) {
   for (let i = 0; i < MAX_ITERATIONS && !completed; i++) {
     if (Date.now() - startedAt > MAX_DURATION_MS) {
       const reason = `${resultPrefix}Exceeded ${MAX_DURATION_MS / 1000}s without completing — likely a stuck generation or a task too large for one pass.`;
-      requestHumanForTests(db, task, agent, runner, reason);
+      sendToHumanAction(db, task, agent, runner, reason);
       completed = true;
       break;
     }
@@ -1705,15 +1645,10 @@ async function runTestWithRetry(task, agent, runner) {
         system: cachedSystem(systemPrompt),
         tools,
         messages,
-      }, { signal }), 150000, 'API call');
+      }, { signal }), API_TIMEOUT_MS, 'API call');
     } catch (err) {
-      // Escalate with the specific error, then mark resolved so escalateStalled
-      // below doesn't escalate (and notify) a second time with a generic reason.
-      const reason = `${resultPrefix}${stopReason(err, 'test run')}`;
-      console.error(`[AgentRunner][${runner.id}][${taskId}] API error:`, err.message);
-      requestHumanForTests(db, task, agent, runner, reason);
-      completed = true;
-      break;
+      err.resultPrefix = resultPrefix;
+      throw err;
     }
 
     messages.push({ role: 'assistant', content: response.content });
@@ -1732,7 +1667,7 @@ async function runTestWithRetry(task, agent, runner) {
 
       if (block.name === 'bash') {
         console.log(`[AgentRunner][${runner.id}][${taskId}] bash: ${block.input.command}`);
-        result = await runBash(block.input.command, workDir);
+        result = await runAgentBash(block.input.command, workDir);
 
       } else if (block.name === 'read_file') {
         const content = readFileFromDir(block.input.path, workDir);
@@ -1740,6 +1675,7 @@ async function runTestWithRetry(task, agent, runner) {
 
       } else if (block.name === 'write_file') {
         result = writeFileSafe(block.input.path, block.input.content, runner.capability, workDir, { subscriptionId, projectId: task.project_id });
+        if (!result.error) newTests.push(block.input.path);
 
       } else if (block.name === 'task_log') {
         const { progress, message } = block.input;
@@ -1753,42 +1689,23 @@ async function runTestWithRetry(task, agent, runner) {
         result = { success: true };
 
       } else if (block.name === 'task_complete') {
-        const summary = `${resultPrefix}${block.input.summary}`;
-        const passed = block.input.passed && !summarizeFailuresOnly;
-        if (passed) {
+        const summary = `${resultPrefix}${block.input.summary || ''}`.trim();
+        const passed = scriptsDecide ? scriptsPassed : block.input.passed;
+        if (scriptsDecide && !testsFound) {
+          sendToHumanAction(db, task, agent, runner, summary);
+        } else if (passed) {
           recordTestsPassed(db, task, agent, runner, summary);
         } else {
-          const newRetryCount = retryCount + 1;
-          if (newRetryCount > MAX_RETRIES) {
-            const failReason = MAX_RETRIES > 0
-              ? `Test run failed after ${newRetryCount} attempts: ${summary}`
-              : `Tests failed: ${summary}`;
-            db.prepare('UPDATE tasks SET column_id = ?, requires_human_action = 1, human_action_reason = ? WHERE id = ?')
-              .run('col_humanaction', failReason, taskId);
-            // 'tests_failed' is what benchmark settlement and outcome scoring watch for.
-            db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, message) VALUES (?, ?, ?, ?, ?)`)
-              .run(uuidv4(), taskId, agent.id, 'tests_failed', failReason);
-            db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, from_column, to_column, message) VALUES (?, ?, ?, ?, ?, ?, ?)`)
-              .run(uuidv4(), taskId, agent.id, 'moved', 'col_testing', 'col_humanaction',
-                MAX_RETRIES > 0 ? 'Max retries reached — moved to Human Action' : 'Tests failed — moved to Human Action');
-            console.log(`[AgentRunner][${runner.id}][${taskId}] tests failed → Human Action`);
-            notifyHumanActionMembers(db, taskId, failReason).catch(() => {});
-          } else {
-            const newMeta = JSON.stringify({ ...metadata, test_retry_count: newRetryCount });
-            // Hand the task back to whoever does the implementing — leaving it
-            // assigned to the tester (who just failed it) meant nothing could ever
-            // pick this back up automatically; it showed as "Unassigned" in the UI
-            // since the tester has no access to col_inprogress.
-            const developer = findAgentWithCapability(db, task.project_id, 'perm_coding');
-            db.prepare('UPDATE tasks SET column_id = ?, metadata = ?, assigned_agent_id = COALESCE(?, assigned_agent_id) WHERE id = ?')
-              .run('col_inprogress', newMeta, developer?.id || null, taskId);
-            db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, message) VALUES (?, ?, ?, ?, ?)`)
-              .run(uuidv4(), taskId, agent.id, 'tests_failed', `Tests failed (retry ${newRetryCount}/${MAX_RETRIES}): ${summary}`);
-            db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, from_column, to_column, message) VALUES (?, ?, ?, ?, ?, ?, ?)`)
-              .run(uuidv4(), taskId, agent.id, 'moved', 'col_testing', 'col_inprogress', 'Tests failed — sent back to In Progress');
-            console.log(`[AgentRunner][${runner.id}][${taskId}] tests failed → In Progress (retry ${newRetryCount})`);
-            if (developer) triggerRunner(taskId);
-          }
+          const failReason = `Tests failed: ${summary}`;
+          db.prepare('UPDATE tasks SET column_id = ?, requires_human_action = 1, human_action_reason = ? WHERE id = ?')
+            .run('col_humanaction', failReason, taskId);
+          // 'tests_failed' is what benchmark settlement and outcome scoring watch for.
+          db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, message) VALUES (?, ?, ?, ?, ?)`)
+            .run(uuidv4(), taskId, agent.id, 'tests_failed', failReason);
+          db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, from_column, to_column, message) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+            .run(uuidv4(), taskId, agent.id, 'moved', 'col_testing', 'col_humanaction', 'Tests failed — moved to Human Action');
+          console.log(`[AgentRunner][${runner.id}][${taskId}] tests failed → Human Action`);
+          notifyHumanActionMembers(db, taskId, failReason).catch(() => {});
         }
         broadcastTask(db, taskId);
         completed = true;
@@ -1836,9 +1753,9 @@ async function runTestWithRetry(task, agent, runner) {
 // and a human sees why. Worded to cover both causes, since the specific one is
 // already in the task log (an API error leaves its own note).
 function escalateStalled(task, agent, runner, opts) {
-  const { worktreePath, repoPath, resultPrefix = '' } = opts || {};
+  const { resultPrefix = '' } = opts || {};
   const db = getDb();
-  const reason = `${resultPrefix}The agent stopped without completing the task or asking for help. Its work so far is in the task log — please review and decide what to do next.`;
+  const reason = `${resultPrefix}The agent stopped without completing the task or asking for help. Check the task log, then start it again or decide what to do next.`;
   db.prepare('UPDATE tasks SET column_id = ?, requires_human_action = 1, human_action_reason = ? WHERE id = ?')
     .run('col_humanaction', reason, task.id);
   db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, message) VALUES (?, ?, ?, ?, ?)`)
@@ -1846,7 +1763,6 @@ function escalateStalled(task, agent, runner, opts) {
   db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, from_column, to_column, message) VALUES (?, ?, ?, ?, ?, ?, ?)`)
     .run(uuidv4(), task.id, agent.id, 'moved', task.column_id, 'col_humanaction', reason);
   console.log(`[AgentRunner][${runner.id}][${task.id}] stalled without an outcome → Human Action`);
-  if (worktreePath) removeWorktree(worktreePath, repoPath);
   notifyHumanActionMembers(db, task.id, reason).catch(() => {});
   broadcastTask(db, task.id);
 }
@@ -1865,7 +1781,7 @@ function requireLinkedClientPath(task, agent, runner) {
   const linked = clientPath && fs.existsSync(path.join(PROJECT_ROOT, clientPath));
   if (linked) return { ok: true, subscriptionId: project.subscription_id, clientPath };
 
-  const reason = 'This board is not linked to a folder or repo yet — link one in Board settings (Connections) before documents can be produced or verified.';
+  const reason = 'This board is not linked to a folder or repo yet — link one in Board settings (Connections) before an agent can work here.';
   db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, message) VALUES (?, ?, ?, ?, ?)`)
     .run(uuidv4(), task.id, agent.id, 'note', 'Dispatched — no linked client folder for this board');
   db.prepare('UPDATE tasks SET column_id = ?, requires_human_action = 1, human_action_reason = ? WHERE id = ?')
@@ -1881,25 +1797,6 @@ function requireLinkedClientPath(task, agent, runner) {
   notifyHumanActionMembers(db, task.id, reason).catch(() => {});
   broadcastTask(db, task.id);
   return { ok: false };
-}
-
-// Guaranteed-independent timeout for a single LLM call. The SDK's own `{ timeout }`
-// was observed not cutting off a stuck call — the SDK retries timed-out requests
-// (maxRetries defaults to 2), so a per-request timeout can run ~3x its value. Racing
-// alone isn't enough either: an abandoned promise leaves the request running (and
-// retrying) in the background, still billing tokens. So `run` receives an AbortSignal
-// that is aborted when the deadline hits — the SDK treats a user abort as final and
-// does not retry it.
-function withHardTimeout(run, ms, label) {
-  const controller = new AbortController();
-  let timer;
-  const timeout = new Promise((_, reject) => {
-    timer = setTimeout(() => {
-      controller.abort();
-      reject(new Error(`${label} timed out after ${ms}ms`));
-    }, ms);
-  });
-  return Promise.race([run(controller.signal), timeout]).finally(() => clearTimeout(timer));
 }
 
 // ---------------------------------------------------------------------------
@@ -1940,7 +1837,7 @@ const PRODUCING_TOOLS = [
       type: 'object',
       properties: {
         path: { type: 'string', description: 'Path relative to repo root, inside your assigned write scope' },
-        content: { type: 'string', description: 'Full document content, as markdown' }
+        content: { type: 'string', description: 'Full document content' }
       },
       required: ['path', 'content']
     }
@@ -1971,7 +1868,7 @@ const PRODUCING_TOOLS = [
   },
   {
     name: 'request_human',
-    description: 'Flag the task as blocked and move it to Human Action. Use when required information is missing or contradictory.',
+    description: 'Flag the task as blocked and move it to Human Action. Use when the document cannot be written at all.',
     input_schema: {
       type: 'object',
       properties: {
@@ -2001,10 +1898,11 @@ async function runProduceDocument(task, agent, runner) {
   const { subscriptionId, clientPath } = linkCheck;
 
   const systemPrompt = buildSystemPrompt(agent, runner, subscriptionId, task.project_id);
-  const contextBlock = buildContextBlock(agent, subscriptionId, task.project_id);
+
+  const feedback = JSON.parse(task.metadata || '{}').verify_feedback;
+  const rejected = feedback?.path && canReadForBoard(feedback.path, clientPath) ? readFileFromDir(feedback.path, PROJECT_ROOT) : '';
 
   const initialPrompt = [
-    contextBlock ? `## Context Files\n${contextBlock}` : '',
     `## Your Assigned Task`,
     `ID: ${task.id}`,
     `Title: ${task.title}`,
@@ -2012,7 +1910,15 @@ async function runProduceDocument(task, agent, runner) {
     `Acceptance Criteria: ${task.acceptance_criteria || '(none specified)'}`,
     `PM Brief: ${task.pm_review_comment || '(none)'}`,
     `Priority: ${task.priority} | Complexity: ${task.complexity}`,
+    taskHistory(db, task.id),
     ``,
+    feedback ? [
+      '## The last version was not approved',
+      feedback.summary,
+      ...feedback.failed.map(item => `- Not met: ${item}`),
+      rejected ? `\n### ${feedback.path}\n${clipToolResult(rejected, DOCUMENT_MAX_CHARS)}\n` : '',
+      'Write a new version that fixes this and keeps the rest.\n',
+    ].filter(Boolean).join('\n') : '',
     loadRunnerPrompt('produce-document', { taskId: task.id, taskTitle: task.title, clientPath, currentTimestamp: currentTimestampForFilename() }),
   ].filter(Boolean).join('\n');
 
@@ -2050,40 +1956,19 @@ async function runProduceDocument(task, agent, runner) {
     }
 
     let response;
-    try {
-      response = await withHardTimeout((signal) => createMessage({
-        ...modelParams(agent, runner),
-        // Higher than the other handlers' 4096 — a full multi-section document is the
-        // tool_use argument itself (write_file's content field), and 4096 was observed
-        // truncating mid-document on real runs (the model logs "writing full document
-        // now" via task_log, then the response never completes cleanly and the run
-        // silently stalls with no further logs — a cut-off tool_use block that never
-        // reaches a catchable error).
-        max_tokens: 8192,
-        system: cachedSystem(systemPrompt),
-        tools: getToolSet(runner),
-        messages,
-      }, { signal }), 150000, 'API call');
-    } catch (err) {
-      // Escalate rather than just logging + breaking — an API error or SDK-level
-      // timeout (the actual per-request cap for a single hung call, complementing the
-      // wall-clock check above which only runs between calls) otherwise leaves the task
-      // silently stuck in col_inprogress with no signal to a human that it stopped.
-      const reason = stopReason(err, 'document production');
-      console.error(`[AgentRunner][${runner.id}][${taskId}] API error:`, err.message);
-      db.prepare('UPDATE tasks SET column_id = ?, requires_human_action = 1, human_action_reason = ? WHERE id = ?')
-        .run('col_humanaction', reason, taskId);
-      db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, message) VALUES (?, ?, ?, ?, ?)`)
-        .run(uuidv4(), taskId, agent.id, 'note', reason);
-      db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, message) VALUES (?, ?, ?, ?, ?)`)
-        .run(uuidv4(), taskId, agent.id, 'human_action_requested', reason);
-      db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, from_column, to_column, message) VALUES (?, ?, ?, ?, ?, ?, ?)`)
-        .run(uuidv4(), taskId, agent.id, 'moved', task.column_id, 'col_humanaction', reason);
-      notifyHumanActionMembers(db, taskId, reason).catch(() => {});
-      broadcastTask(db, taskId);
-      completed = true; // already escalated — keep escalateStalled from doing it again
-      break;
-    }
+    response = await withHardTimeout((signal) => createMessage({
+      ...modelParams(agent, runner),
+      // Higher than the other handlers' 4096 — a full multi-section document is the
+      // tool_use argument itself (write_file's content field), and 4096 was observed
+      // truncating mid-document on real runs (the model logs "writing full document
+      // now" via task_log, then the response never completes cleanly and the run
+      // silently stalls with no further logs — a cut-off tool_use block that never
+      // reaches a catchable error).
+      max_tokens: 8192,
+      system: cachedSystem(systemPrompt),
+      tools: getToolSet(runner),
+      messages,
+    }, { signal }), API_TIMEOUT_MS, 'API call');
 
     messages.push({ role: 'assistant', content: response.content });
 
@@ -2100,12 +1985,12 @@ async function runProduceDocument(task, agent, runner) {
       let result;
 
       if (block.name === 'list_files') {
-        const files = listFilesInDir(block.input.path, PROJECT_ROOT);
-        result = files ? { success: true, files } : { error: 'Folder not found' };
+        const files = canReadForBoard(block.input.path, clientPath, subscriptionId, task.project_id) && listFilesInDir(block.input.path, PROJECT_ROOT);
+        result = files ? { success: true, files } : { error: `Folder not found. You can only read inside ${clientPath}/.` };
 
       } else if (block.name === 'read_file') {
-        const content = readFileFromDir(block.input.path, PROJECT_ROOT);
-        result = content ? { success: true, content } : { error: 'File not found' };
+        const content = canReadForBoard(block.input.path, clientPath, subscriptionId, task.project_id) && readFileFromDir(block.input.path, PROJECT_ROOT);
+        result = content ? { success: true, content } : { error: `File not found. You can only read inside ${clientPath}/.` };
 
       } else if (block.name === 'write_file') {
         result = writeFileSafe(block.input.path, block.input.content, runner.capability, PROJECT_ROOT, { subscriptionId, projectId: task.project_id, clientPath });
@@ -2125,7 +2010,7 @@ async function runProduceDocument(task, agent, runner) {
         const { path: docPath, summary } = block.input;
         const currentMeta = JSON.parse(db.prepare('SELECT metadata FROM tasks WHERE id = ?').get(taskId)?.metadata || '{}');
         db.prepare('UPDATE tasks SET progress = 100, column_id = ?, requires_human_action = 1, human_action_reason = ?, metadata = ? WHERE id = ?')
-          .run('col_humanaction', 'Document ready for review', JSON.stringify({ ...currentMeta, produced_document_path: docPath }), taskId);
+          .run('col_humanaction', 'Document ready for review', JSON.stringify({ ...currentMeta, produced_document_path: docPath, verify_feedback: undefined }), taskId);
         db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, message) VALUES (?, ?, ?, ?, ?)`)
           .run(uuidv4(), taskId, agent.id, 'document_produced', summary);
         db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, from_column, to_column, message) VALUES (?, ?, ?, ?, ?, ?, ?)`)
@@ -2156,7 +2041,7 @@ async function runProduceDocument(task, agent, runner) {
       toolResults.push({
         type: 'tool_result',
         tool_use_id: block.id,
-        content: clipToolResult(JSON.stringify(result))
+        content: clipToolResult(JSON.stringify(result), DOCUMENT_MAX_CHARS)
       });
     }
 
@@ -2171,18 +2056,14 @@ async function runProduceDocument(task, agent, runner) {
 
 // ---------------------------------------------------------------------------
 // Handler: verify_document
-// Read-only verification loop, same retry/escalation shape as test_with_retry.
-// Discovers the board's document-standard file(s) by listing the board's
-// instructions folder rather than assuming a fixed filename — the guide is
-// named differently per board (doc-guide.md, sop-guide.md, ...), and its
-// front matter scopes it to perm_producing, so it isn't auto-loaded into this
-// agent's context the way client.md/project.md are.
+// Read-only verification loop, with one revision before it goes to a human.
+// The board's document standard comes with its context files.
 // ---------------------------------------------------------------------------
 
 const VERIFYING_TOOLS = [
   {
     name: 'list_files',
-    description: 'List the files in a folder — use to find the produced document or explore the board instructions folder before reading.',
+    description: 'List the files in a folder — use to find the produced document.',
     input_schema: {
       type: 'object',
       properties: {
@@ -2216,7 +2097,7 @@ const VERIFYING_TOOLS = [
   },
   {
     name: 'task_complete',
-    description: 'Call this when verification is done. If passed=true the task moves to Human Action for sign-off. If passed=false it moves back to In Progress for revision (or stays in Human Action if max retries reached).',
+    description: 'Call this when verification is done. If passed=true the task is done. If passed=false it goes back for revision once, then to a person.',
     input_schema: {
       type: 'object',
       properties: {
@@ -2261,41 +2142,18 @@ async function runVerifyDocument(task, agent, runner) {
   if (!linkCheck.ok) return;
   const { subscriptionId, clientPath } = linkCheck;
 
-  // Nothing-to-verify is a deterministic, mechanical fact (is the folder empty?) —
-  // detect it in code instead of asking the model to discover and then explain it,
-  // which produced long, meandering escalation text (and leaked the real filesystem
-  // path into a message meant for a human, not a debugging log). Only short-circuits
-  // the single common case (default docs/ folder genuinely has nothing in it); a
-  // folder with files but no obviously matching one still goes through the model,
-  // since that requires real judgment.
-  const docsDir = path.join(PROJECT_ROOT, clientPath, 'docs');
-  const docsDirHasFiles = fs.existsSync(docsDir) && fs.readdirSync(docsDir).some(f => !f.startsWith('.'));
-  if (!docsDirHasFiles) {
-    const reason = 'No document found to verify — nothing has been produced for this task yet.';
-    db.prepare('UPDATE tasks SET progress = 100, column_id = ?, requires_human_action = 1, human_action_reason = ? WHERE id = ?')
-      .run('col_humanaction', reason, taskId);
-    db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, message) VALUES (?, ?, ?, ?, ?)`)
-      .run(uuidv4(), taskId, agent.id, 'human_action_requested', reason);
-    db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, from_column, to_column, message) VALUES (?, ?, ?, ?, ?, ?, ?)`)
-      .run(uuidv4(), taskId, agent.id, 'moved', task.column_id, 'col_humanaction', reason);
-    console.log(`[AgentRunner][${runner.id}][${taskId}] docs folder empty → Human Action (no model call needed)`);
-    notifyHumanActionMembers(db, taskId, reason).catch(() => {});
-    broadcastTask(db, taskId);
-    return;
-  }
-
+  const producedPath = JSON.parse(task.metadata || '{}').produced_document_path;
+  const produced = producedPath && canReadForBoard(producedPath, clientPath) ? readFileFromDir(producedPath, PROJECT_ROOT) : '';
   const systemPrompt = buildSystemPrompt(agent, runner, subscriptionId, task.project_id);
-  const contextBlock = buildContextBlock(agent, subscriptionId, task.project_id);
 
   const metadata = JSON.parse(task.metadata || '{}');
   const retryCount = metadata.verify_retry_count || 0;
 
-  const boardInstructionsPath = subscriptionId
-    ? (task.project_id ? `instructions/${subscriptionId}/${task.project_id}/` : `instructions/${subscriptionId}/`)
-    : '';
+  const findDocument = produced
+    ? 'The document is above.'
+    : `Find the document. If the task names a specific one, only that exact document counts. Otherwise look in \`${clientPath}/docs/\`, unless the task or your instructions name another place, and pick the one that matches the task. If you had to choose between several, say so in the summary. If none matches, call \`request_human\`.`;
 
   const initialPrompt = [
-    contextBlock ? `## Context Files\n${contextBlock}` : '',
     `## Your Assigned Task`,
     `ID: ${task.id}`,
     `Title: ${task.title}`,
@@ -2303,9 +2161,11 @@ async function runVerifyDocument(task, agent, runner) {
     `Acceptance Criteria: ${task.acceptance_criteria || '(none specified)'}`,
     `PM Brief: ${task.pm_review_comment || '(none)'}`,
     `Priority: ${task.priority} | Complexity: ${task.complexity}`,
+    taskHistory(db, task.id),
     retryCount > 0 ? `\n⚠️ This is retry #${retryCount} — the previous verification failed.` : '',
     ``,
-    loadRunnerPrompt('verify-document', { taskId: task.id, taskTitle: task.title, boardInstructionsPath, clientPath }),
+    produced ? `## Document: ${producedPath}\n${clipToolResult(produced, DOCUMENT_MAX_CHARS)}\n` : '',
+    loadRunnerPrompt('verify-document', { findDocument }),
   ].filter(Boolean).join('\n');
 
   const messages = [{ role: 'user', content: initialPrompt }];
@@ -2337,36 +2197,19 @@ async function runVerifyDocument(task, agent, runner) {
     }
 
     let response;
-    try {
-      response = await withHardTimeout((signal) => createMessage({
-        ...modelParams(agent, runner),
-        // Was 4096 — same class of bug as Planning's (see its max_tokens comment):
-        // a model that spends part of its budget on internal reasoning before ever
-        // reaching a tool call can get cut off mid-"thinking", leaving a turn whose
-        // last block is a bare thinking block — which the API then rejects outright
-        // on the NEXT turn ("The final block in an assistant message cannot be
-        // 'thinking'"), since a truncated thinking block was never properly closed.
-        max_tokens: 8192,
-        system: cachedSystem(systemPrompt),
-        tools: getToolSet(runner),
-        messages,
-      }, { signal }), 60000, 'API call');
-    } catch (err) {
-      const reason = stopReason(err, 'verification');
-      console.error(`[AgentRunner][${runner.id}][${taskId}] API error:`, err.message);
-      db.prepare('UPDATE tasks SET column_id = ?, requires_human_action = 1, human_action_reason = ? WHERE id = ?')
-        .run('col_humanaction', reason, taskId);
-      db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, message) VALUES (?, ?, ?, ?, ?)`)
-        .run(uuidv4(), taskId, agent.id, 'note', reason);
-      db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, message) VALUES (?, ?, ?, ?, ?)`)
-        .run(uuidv4(), taskId, agent.id, 'human_action_requested', reason);
-      db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, from_column, to_column, message) VALUES (?, ?, ?, ?, ?, ?, ?)`)
-        .run(uuidv4(), taskId, agent.id, 'moved', task.column_id, 'col_humanaction', reason);
-      notifyHumanActionMembers(db, taskId, reason).catch(() => {});
-      broadcastTask(db, taskId);
-      completed = true; // already escalated — keep escalateStalled from doing it again
-      break;
-    }
+    response = await withHardTimeout((signal) => createMessage({
+      ...modelParams(agent, runner),
+      // Was 4096 — same class of bug as Planning's (see its max_tokens comment):
+      // a model that spends part of its budget on internal reasoning before ever
+      // reaching a tool call can get cut off mid-"thinking", leaving a turn whose
+      // last block is a bare thinking block — which the API then rejects outright
+      // on the NEXT turn ("The final block in an assistant message cannot be
+      // 'thinking'"), since a truncated thinking block was never properly closed.
+      max_tokens: 8192,
+      system: cachedSystem(systemPrompt),
+      tools: getToolSet(runner),
+      messages,
+    }, { signal }), 60000, 'API call');
 
     messages.push({ role: 'assistant', content: response.content });
 
@@ -2383,12 +2226,12 @@ async function runVerifyDocument(task, agent, runner) {
       let result;
 
       if (block.name === 'list_files') {
-        const files = listFilesInDir(block.input.path, PROJECT_ROOT);
-        result = files ? { success: true, files } : { error: 'Folder not found' };
+        const files = canReadForBoard(block.input.path, clientPath, subscriptionId, task.project_id) && listFilesInDir(block.input.path, PROJECT_ROOT);
+        result = files ? { success: true, files } : { error: `Folder not found. You can only read inside ${clientPath}/.` };
 
       } else if (block.name === 'read_file') {
-        const content = readFileFromDir(block.input.path, PROJECT_ROOT);
-        result = content ? { success: true, content } : { error: 'File not found' };
+        const content = canReadForBoard(block.input.path, clientPath, subscriptionId, task.project_id) && readFileFromDir(block.input.path, PROJECT_ROOT);
+        result = content ? { success: true, content } : { error: `File not found. You can only read inside ${clientPath}/.` };
 
       } else if (block.name === 'task_log') {
         const { progress, message } = block.input;
@@ -2402,7 +2245,8 @@ async function runVerifyDocument(task, agent, runner) {
         result = { success: true };
 
       } else if (block.name === 'task_complete') {
-        const { matched_path, passed, summary, checks = [] } = block.input;
+        const { passed, summary, checks = [] } = block.input;
+        const matched_path = produced ? producedPath : block.input.matched_path;
         // task_complete firing at all means this verification PASS is fully analyzed —
         // true regardless of the verdict, so progress reaches 100 whether it passed,
         // is going back for a retry, or hit max retries. It's the task's column/status
@@ -2410,13 +2254,14 @@ async function runVerifyDocument(task, agent, runner) {
         const cleanChecks = (Array.isArray(checks) ? checks : [])
           .filter(c => c && typeof c.item === 'string' && c.item.trim())
           .map(c => ({ item: c.item.trim(), passed: !!c.passed }));
+        const verify_feedback = passed ? undefined : { path: matched_path, summary, failed: cleanChecks.filter(c => !c.passed).map(c => c.item) };
         if (passed) {
           // A pass means the automated pipeline is confident — complete the task
           // outright rather than routing to a human. Human involvement is reserved
           // for when the pipeline genuinely can't resolve something on its own
           // (max retries exhausted below, or request_human's "couldn't find
           // anything to check" case) — not for rubber-stamping a clean pass.
-          const newMeta = JSON.stringify({ ...metadata, verified_document_path: matched_path, verify_checks: cleanChecks });
+          const newMeta = JSON.stringify({ ...metadata, verified_document_path: matched_path, verify_checks: cleanChecks, verify_feedback });
           db.prepare('UPDATE tasks SET progress = 100, column_id = ?, metadata = ? WHERE id = ?').run('col_done', newMeta, taskId);
           db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, message) VALUES (?, ?, ?, ?, ?)`)
             .run(uuidv4(), taskId, agent.id, 'verification_passed', summary);
@@ -2425,30 +2270,34 @@ async function runVerifyDocument(task, agent, runner) {
           console.log(`[AgentRunner][${runner.id}][${taskId}] verification passed → Done`);
         } else {
           const newRetryCount = retryCount + 1;
-          if (newRetryCount > MAX_RETRIES) {
-            const maxRetryReason = `Verification failed after ${newRetryCount} attempts: ${summary}`;
-            const newMeta = JSON.stringify({ ...metadata, verified_document_path: matched_path, verify_checks: cleanChecks });
+          const producer = findAgentWithCapability(db, task.project_id, 'perm_producing');
+          if (newRetryCount > MAX_RETRIES || !producer) {
+            const maxRetryReason = producer
+              ? `Verification failed after ${newRetryCount} attempts: ${summary}`
+              : `Verification failed, and this board has no agent that can revise the document: ${summary}`;
+            const newMeta = JSON.stringify({ ...metadata, verified_document_path: matched_path, verify_checks: cleanChecks, verify_feedback });
             db.prepare('UPDATE tasks SET progress = 100, column_id = ?, requires_human_action = 1, human_action_reason = ?, metadata = ? WHERE id = ?')
               .run('col_humanaction', maxRetryReason, newMeta, taskId);
+            db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, message) VALUES (?, ?, ?, ?, ?)`)
+              .run(uuidv4(), taskId, agent.id, 'verification_failed', maxRetryReason);
             db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, from_column, to_column, message) VALUES (?, ?, ?, ?, ?, ?, ?)`)
-              .run(uuidv4(), taskId, agent.id, 'moved', 'col_testing', 'col_humanaction', `Max retries reached — moved to Human Action`);
+              .run(uuidv4(), taskId, agent.id, 'moved', 'col_testing', 'col_humanaction', 'Verification failed — moved to Human Action');
             console.log(`[AgentRunner][${runner.id}][${taskId}] max retries → Human Action`);
             notifyHumanActionMembers(db, taskId, maxRetryReason).catch(() => {});
           } else {
-            const newMeta = JSON.stringify({ ...metadata, verify_retry_count: newRetryCount, verified_document_path: matched_path, verify_checks: cleanChecks });
+            const newMeta = JSON.stringify({ ...metadata, verify_retry_count: newRetryCount, verified_document_path: matched_path, verify_checks: cleanChecks, verify_feedback });
             // Hand back to whoever produces the document — leaving it assigned to
             // the verifier (who just failed it) meant nothing could ever pick this
             // back up automatically; it showed as "Unassigned" in the UI since the
             // verifier has no access to col_inprogress.
-            const producer = findAgentWithCapability(db, task.project_id, 'perm_producing');
-            db.prepare('UPDATE tasks SET progress = 100, column_id = ?, metadata = ?, assigned_agent_id = COALESCE(?, assigned_agent_id) WHERE id = ?')
-              .run('col_inprogress', newMeta, producer?.id || null, taskId);
+            db.prepare('UPDATE tasks SET progress = 100, column_id = ?, metadata = ?, assigned_agent_id = ? WHERE id = ?')
+              .run('col_inprogress', newMeta, producer.id, taskId);
             db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, message) VALUES (?, ?, ?, ?, ?)`)
               .run(uuidv4(), taskId, agent.id, 'verification_failed', `Verification failed (retry ${newRetryCount}/${MAX_RETRIES}): ${summary}`);
             db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, from_column, to_column, message) VALUES (?, ?, ?, ?, ?, ?, ?)`)
               .run(uuidv4(), taskId, agent.id, 'moved', 'col_testing', 'col_inprogress', 'Verification failed — sent back to In Progress');
             console.log(`[AgentRunner][${runner.id}][${taskId}] verification failed → In Progress (retry ${newRetryCount})`);
-            if (producer) triggerRunner(taskId);
+            triggerRunner(taskId);
           }
         }
         broadcastTask(db, taskId);
@@ -2475,7 +2324,7 @@ async function runVerifyDocument(task, agent, runner) {
       toolResults.push({
         type: 'tool_result',
         tool_use_id: block.id,
-        content: clipToolResult(JSON.stringify(result))
+        content: clipToolResult(JSON.stringify(result), DOCUMENT_MAX_CHARS)
       });
     }
 
@@ -2536,14 +2385,55 @@ async function runPlaceholder(task, agent, runner) {
   broadcastTask(db, taskId);
 }
 
+async function runImplementation(task, agent, runner) {
+  const db = getDb();
+  try {
+    await runImplementInWorktree(task, agent, runner);
+  } finally {
+    if (runModeOf(db, task.id) === BENCHMARK) tidyBenchmarkBranch(db, task.id);
+  }
+}
+
+function tidyBenchmarkBranch(db, taskId) {
+  const task = db.prepare('SELECT t.id, t.metadata, p.client_path FROM tasks t JOIN projects p ON p.id = t.project_id WHERE t.id = ?').get(taskId);
+  if (!task?.client_path) return;
+  const repoPath = path.join(PROJECT_ROOT, task.client_path);
+  if (!fs.existsSync(repoPath) || !detectRepo(repoPath).isRepo) return;
+  const worktreePath = worktreePathFor(taskId, repoPath);
+  if (fs.existsSync(worktreePath)) removeWorktree(worktreePath, repoPath);
+  const name = `benchmark/${taskId}`;
+  if (renameBranch(repoPath, taskBranch(task), name)) {
+    db.prepare("UPDATE tasks SET metadata = json_set(metadata, '$.branch', ?) WHERE id = ?").run(name, taskId);
+  }
+}
+
 const HANDLERS = {
   clarify_and_approve: runClarifyAndApprove,
-  implement_in_worktree: runImplementInWorktree,
+  implement_in_worktree: runImplementation,
   test_with_retry: runTestWithRetry,
   produce_document: runProduceDocument,
   verify_document: runVerifyDocument,
   placeholder: runPlaceholder,
 };
+
+function stopOnError(task, agent, runner, err) {
+  const db = getDb();
+  console.error(`[AgentRunner][${runner.id}][${task.id}] stopped:`, err);
+  const reason = `${err?.resultPrefix || ''}${stopReason(err)}`;
+  const current = db.prepare('SELECT column_id, pm_approval_status, pm_pending_question FROM tasks WHERE id = ?').get(task.id);
+  if (!current) return;
+  const planning = runner.capability === 'perm_planning';
+  const alreadySettled = current.column_id !== task.column_id
+    || (planning && (current.pm_approval_status === 'approved' || current.pm_pending_question));
+  if (alreadySettled) {
+    db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, message) VALUES (?, ?, ?, ?, ?)`)
+      .run(uuidv4(), task.id, agent.id, 'note', reason);
+    broadcastTask(db, task.id);
+    return;
+  }
+  if (planning) db.prepare('UPDATE tasks SET pm_approval_status = NULL, assigned_agent_id = NULL WHERE id = ?').run(task.id);
+  sendToHumanAction(db, task, agent, runner, reason);
+}
 
 async function dispatch(taskId) {
   const db = getDb();
@@ -2580,15 +2470,18 @@ async function dispatch(taskId) {
     return;
   }
 
-  const handler = HANDLERS[runner.handler];
-  if (!handler) {
-    console.warn(`[AgentRunner] No handler registered for "${runner.handler}" (runner ${runner.id})`);
-    return;
+  if (task.requires_human_action) {
+    db.prepare('UPDATE tasks SET requires_human_action = 0, human_action_reason = NULL WHERE id = ?').run(taskId);
+    broadcastTask(db, taskId);
   }
 
+  const handler = HANDLERS[runner.handler];
   const meter = newUsageMeter(runner.max_run_cost_usd);
   try {
+    if (!handler) throw new Error(`no handler is registered for "${runner.handler}".`);
     await usageStore.run(meter, () => handler(task, agent, runner));
+  } catch (err) {
+    stopOnError(task, agent, runner, err);
   } finally {
     if (meter.calls > 0) recordRunUsage(taskId, agent.id, meter);
   }

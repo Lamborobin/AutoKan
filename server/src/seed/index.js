@@ -30,7 +30,7 @@ function hiddenCapsForSector(sectorId) {
  *    (template_system_prompt, system_prompt, etc.). Use
  *    `WHERE ... IS NULL` guards so customisations survive restarts.
  * 3. Schema changes belong in `server/src/db/index.js`, not here — and they
- *    require a user-initiated `npm run db:reset` (see docs/rules.md → DB).
+ *    require a user-initiated `npm run db:reset`.
  */
 function seedDefaults(db) {
   seedSubscription(db);
@@ -419,7 +419,6 @@ function scaffoldSteelInstructions() {
   const files = [
     ['client.md',   readSeedDoc('demo-steel-client.md')   || `# Client: ${STEEL_CLIENT_NAME}\n`],
     ['project.md',  readSeedDoc('demo-steel-project.md')  || '# Project Context\n'],
-    ['sop-guide.md', readSeedDoc('demo-steel-sop-guide.md') || '# SOP Writer Guide\n'],
   ];
 
   for (const [filename, content] of files) {
@@ -433,12 +432,10 @@ function scaffoldHealthInstructions() {
   if (!fs.existsSync(projectDir)) fs.mkdirSync(projectDir, { recursive: true });
 
   // client.md / project.md have no capability front-matter — every agent on the
-  // board reads them. doc-guide.md carries `capabilities: perm_producing` in its
-  // own front-matter so it only loads for the Clinical Writer, not the planner.
+  // board reads them.
   const files = [
     ['client.md',    readSeedDoc('demo-health-client.md')    || `# Client: ${HEALTH_CLIENT_NAME}\n`],
     ['project.md',   readSeedDoc('demo-health-project.md')   || '# Project Context\n'],
-    ['doc-guide.md', readSeedDoc('demo-health-doc-guide.md') || '# Clinical Document Writer Guide\n'],
   ];
 
   for (const [filename, content] of files) {
@@ -451,12 +448,10 @@ function scaffoldFinanceInstructions() {
   const projectDir = path.join(INSTRUCTIONS_ROOT, DEFAULT_SUB_ID, FINANCE_CLIENT_ID);
   if (!fs.existsSync(projectDir)) fs.mkdirSync(projectDir, { recursive: true });
 
-  // doc-guide.md carries `capabilities: perm_producing` so it only loads for the
-  // Policy Writer; client.md / project.md stay front-matter-free for all agents.
+  // client.md / project.md stay front-matter-free for all agents.
   const files = [
     ['client.md',    readSeedDoc('demo-finance-client.md')    || `# Client: ${FINANCE_CLIENT_NAME}\n`],
     ['project.md',   readSeedDoc('demo-finance-project.md')   || '# Project Context\n'],
-    ['doc-guide.md', readSeedDoc('demo-finance-doc-guide.md') || '# Policy & Documentation Writer Guide\n'],
   ];
 
   for (const [filename, content] of files) {
@@ -469,13 +464,11 @@ function scaffoldNordvikInstructions() {
   const projectDir = path.join(INSTRUCTIONS_ROOT, DEFAULT_SUB_ID, NORDVIK_CLIENT_ID);
   if (!fs.existsSync(projectDir)) fs.mkdirSync(projectDir, { recursive: true });
 
-  // Swedish-language board context. doc-guide.md carries `capabilities: perm_producing`
-  // so it only loads for the Policyförfattare; client.md / project.md stay
-  // front-matter-free for all agents on the board.
+  // Swedish-language board context. client.md / project.md stay front-matter-free
+  // for all agents on the board.
   const files = [
     ['client.md',    readSeedDoc('demo-nordvik-client.md')    || `# Klient: ${NORDVIK_CLIENT_NAME}\n`],
     ['project.md',   readSeedDoc('demo-nordvik-project.md')   || '# Projektkontext\n'],
-    ['doc-guide.md', readSeedDoc('demo-nordvik-doc-guide.md') || '# Guide för policy- och dokumentförfattare\n'],
   ];
 
   for (const [filename, content] of files) {

@@ -1,0 +1,184 @@
+const { test, before, after } = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const path = require('path');
+const { PROJECT_DIR, start, use, git, siblings, newProject, newRepo } = require('./helpers');
+
+const done = use('task_complete', { summary: 'Done.' });
+const hook = use('invoke_action_hook', { action: 'notify_all', params: {} });
+const BUILD = { name: 'x', version: '1.0.0', scripts: { build: 'node build.js' } };
+const BROKEN = "console.error('SyntaxError');process.exit(1)";
+const count = (logs, text) => logs.filter(l => l.action === 'note' && l.message.includes(text)).length;
+const LIVE = { fields: { metadata: '{}' } };
+let app;
+before(async () => { app = await start(); });
+after(() => app.stop());
+
+for (const [name, files] of Object.entries({
+  'no package.json': {},
+  'no build script': { 'package.json': { name: 'x' } },
+  'a build that works': { 'package.json': BUILD, 'build.js': '' },
+})) {
+  test(`finishes with ${name}`, async () => {
+    newProject(files);
+    const { task, calls } = await app.run(`task_${name.replace(/\W/g, '')}`, 'perm_coding', [[done]]);
+    assert.strictEqual(task.human_action_reason, 'PR ready for review');
+    assert.strictEqual(calls.length, 1);
+  });
+}
+
+test('a broken build goes back to the agent, and hooks wait until it works', async () => {
+  newProject({ 'package.json': BUILD, 'build.js': BROKEN });
+  const fix = use('write_file', { path: 'build.js', content: '' });
+  const run = await app.run('task_fixed', 'perm_coding', [[done, hook], [fix], [done, hook]], { agentText: 'Run _notify_all_ when done.' });
+  assert.strictEqual(run.task.human_action_reason, 'PR ready for review');
+  assert.match(run.results(1)[0].output, /SyntaxError/);
+  assert.strictEqual(count(run.logs, 'notify_all'), 1);
+});
+
+test('gives up after three broken builds', async () => {
+  newProject({ 'package.json': BUILD, 'build.js': BROKEN });
+  const { task, calls } = await app.run('task_broken', 'perm_coding', [[done]]);
+  assert.match(task.human_action_reason, /does not build after 3 attempts/);
+  assert.strictEqual(calls.length, 3);
+});
+
+test('gh and pushing are blocked in a folder without git', async () => {
+  newProject();
+  const commands = ['gh pr merge 4', 'echo a && gh pr create', 'git push origin x', 'git -C . push', 'echo "fix gh link"', 'git status'];
+  const run = await app.run('task_blocked', 'perm_coding', [commands.map(command => use('bash', { command })), [done]]);
+  assert.deepStrictEqual(run.results(1).map(r => r.output.startsWith('BLOCKED')), [true, true, true, true, false, false]);
+  assert.strictEqual(run.results(1).at(-1).success, false, "AutoKan's own repo must not be reachable");
+});
+
+test('work interrupted by an error is kept for the next run', async () => {
+  newRepo({ 'a.txt': 'a' });
+  await app.run('task_resume', 'perm_coding', [[use('bash', { command: 'echo half > half.txt' })], { status: 400, message: 'Your credit balance is too low' }], LIVE);
+  assert.strictEqual(siblings().length, 1);
+  const commit = use('bash', { command: 'git add -A && git commit -q -m work' });
+  const { message, task } = await app.run('task_resume', 'perm_coding', [[commit], [done]], LIVE);
+  assert.ok(message.includes('An earlier run on this task was interrupted'));
+  assert.strictEqual(task.human_action_reason, 'PR ready for review');
+  assert.deepStrictEqual(siblings(), []);
+  assert.ok(git('ls-tree --name-only feature/task_resume').includes('half.txt'));
+  assert.ok(!fs.existsSync(path.join(PROJECT_DIR, 'half.txt')));
+});
+
+function repoWithRemote() {
+  newRepo({ 'a.txt': 'a' });
+  git(`clone -q --bare . "${PROJECT_DIR}-remote"`);
+  git(`remote add origin "${PROJECT_DIR}-remote"`);
+}
+const pushed = id => git(`ls-remote origin refs/heads/feature/${id}`) !== '';
+
+for (const [name, allowed] of [['push_on', ['git_push']], ['push_off', []]]) {
+  test(`the push choice made at Start is followed: ${name}`, async () => {
+    repoWithRemote();
+    const id = `task_${name}`;
+    const push = use('bash', { command: `git push -q origin feature/${id}` });
+    const { message } = await app.run(id, 'perm_coding', [[push], [done]], { fields: { allowed_effects: JSON.stringify(allowed) } });
+    assert.strictEqual(pushed(id), allowed.length > 0);
+    assert.strictEqual(message.includes('git push -u origin'), allowed.length > 0);
+  });
+}
+
+test('auto-complete without permission to merge waits for a person', async () => {
+  repoWithRemote();
+  const { task } = await app.run('task_nomerge', 'perm_coding', [[done]], { fields: { metadata: '{}', auto_complete: 1, allowed_effects: '[]' } });
+  assert.strictEqual(task.column_id, 'col_humanaction');
+});
+
+test('auto-complete in a benchmark still goes to Testing', async () => {
+  repoWithRemote();
+  const { task } = await app.run('task_probemerge', 'perm_coding', [[done]], { fields: { auto_complete: 1 } });
+  assert.strictEqual(task.column_id, 'col_testing');
+});
+
+test('files outside the project cannot be read', async () => {
+  newProject({ 'a.txt': 'a' });
+  const run = await app.run('task_outside', 'perm_coding', [[use('read_file', { path: '../../package.json' }), use('read_file', { path: 'a.txt' })], [done]]);
+  assert.deepStrictEqual(run.results(1).map(r => !!r.success), [false, true]);
+});
+
+const half = use('bash', { command: 'echo half > half.txt' });
+for (const [name, steps] of Object.entries({
+  stalled: [[half], [{ type: 'text', text: 'I stop here.' }]],
+  asked: [[half], [use('request_human', { reason: 'Which colour?' })]],
+  unbuildable: [[half], [done]],
+  timeout: [[half], [done]],
+})) {
+  test(`unfinished work is kept when the run ends without a result: ${name}`, async t => {
+    newRepo({ 'package.json': BUILD, 'build.js': BROKEN });
+    const now = Date.now;
+    if (name === 'timeout') {
+      let checks = 0;
+      t.mock.method(Date, 'now', () => now() + (new Error().stack.includes('runImplementInWorktree') && checks++ > 1 ? 9 * 60 * 1000 : 0));
+    }
+    const { task } = await app.run(`task_${name}`, 'perm_coding', steps, LIVE);
+    assert.strictEqual(task.column_id, 'col_humanaction');
+    if (name === 'timeout') assert.match(task.human_action_reason, /Exceeded 480s/);
+    assert.ok(fs.existsSync(path.join(`${PROJECT_DIR}-wt-task_${name}`, 'half.txt')));
+  });
+}
+
+const bash = command => use('bash', { command });
+const commitFile = 'echo new > new.txt && git add -A && git commit -q -m work';
+const live = (...allowed) => ({ fields: { metadata: '{}', allowed_effects: JSON.stringify(allowed) } });
+
+test('the branch starts from the newest main branch, whatever it is called', async () => {
+  repoWithRemote();
+  git('branch -m trunk');
+  git('push -q origin trunk');
+  git('symbolic-ref HEAD refs/heads/trunk', `${PROJECT_DIR}-remote`);
+  git('commit -q --allow-empty -m newest');
+  git('push -q origin trunk');
+  git('reset -q --hard HEAD~1');
+  const { message } = await app.run('task_trunk', 'perm_coding', [[done]], live('git_push'));
+  assert.ok(message.includes("main branch is `trunk`"));
+  assert.ok(git('log --format=%s feature/task_trunk').includes('newest'));
+});
+
+test("the project's own branch name is followed, remembered and tested", async () => {
+  repoWithRemote();
+  await app.run('task_named', 'perm_coding', [[bash('git branch -m bugfix/42')], [bash(commitFile)], [bash('git push -q -u origin bugfix/42')], [use('request_human', { reason: 'Which colour?' })]], live('git_push'));
+  const again = await app.run('task_named', 'perm_coding', [[bash('git commit -q --allow-empty -m more && git push -q origin bugfix/42')], [done]], { fields: { allowed_effects: '["git_push"]' } });
+  assert.ok(again.results(1)[0].success, again.results(1)[0].output);
+  assert.ok(again.message.includes('on branch `bugfix/42`'));
+  assert.strictEqual(JSON.parse(again.task.metadata).branch, 'bugfix/42');
+  assert.strictEqual(git('log -1 --format=%s origin/bugfix/42'), 'more');
+  await app.run('task_named', 'perm_coding_tester', [[use('task_complete', { passed: true, summary: '' })]]);
+  assert.ok(app.db.prepare("SELECT 1 FROM task_logs WHERE task_id = 'task_named' AND message LIKE 'Testing the code from%'").get());
+});
+
+test('shared branches are closed unless it was allowed at Start', async () => {
+  repoWithRemote();
+  git('push -q origin master:develop');
+  const commands = ['git push origin HEAD:master', 'git push origin HEAD:refs/heads/develop', 'git push', 'git push origin HEAD', 'git push --all origin', 'git push origin :develop', 'git switch -q -c x && git push origin +x:develop'];
+  const run = await app.run('task_shared', 'perm_coding', [[bash(commitFile), ...commands.map(bash)], [done]], live('git_push'));
+  assert.deepStrictEqual(run.results(1).slice(1).map(r => r.output.startsWith('BLOCKED')), commands.map(() => true));
+  assert.strictEqual(run.task.column_id, 'col_humanaction');
+});
+
+test('a project can work straight in its main branch when it is allowed', async () => {
+  repoWithRemote();
+  const { task, system, message } = await app.run('task_direct', 'perm_coding', [[bash(commitFile)], [bash('git push -q origin HEAD:master')], [done]], live('git_push', 'git_push_shared'));
+  assert.ok(system && message.includes('HEAD:<branch>'));
+  assert.strictEqual(task.column_id, 'col_testing');
+  assert.strictEqual(git('log -1 --format=%s origin/master'), 'work');
+});
+
+test('work committed on a shared branch is moved to the task branch', async () => {
+  repoWithRemote();
+  git('push -q origin master:develop');
+  await app.run('task_switched', 'perm_coding', [[bash('git switch -q develop')], [bash(commitFile)], [done]], live('git_push'));
+  assert.strictEqual(git('log -1 --format=%s feature/task_switched'), 'work');
+});
+
+test('a benchmark leaves only a benchmark branch, and the committed change is captured', async () => {
+  newRepo({ 'a.txt': 'a' });
+  const { logs, message } = await app.run('task_probe', 'perm_coding', [[bash(commitFile)], [done]]);
+  assert.ok(message.includes('feature/task_probe') && !message.includes('benchmark'));
+  assert.deepStrictEqual(siblings(), []);
+  assert.deepStrictEqual(git('branch --format=%(refname:short)').split(/\s+/).sort(), ['benchmark/task_probe', 'master']);
+  assert.ok(logs.some(l => l.action === 'work_captured' && l.message.includes('new.txt')));
+});

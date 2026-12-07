@@ -52,11 +52,10 @@ function scaffoldProjectInstructions(projectId, subscriptionId, clientMdContent 
 }
 
 /**
- * Resolve an instruction file path to the most specific version that exists on disk.
- * Resolution order (most specific → least specific):
- *   1. instructions/{subId}/{projId}/X.md  (per-board override)
- *   2. instructions/{subId}/X.md           (subscription-level file)
- *   3. instructions/X.md                  (legacy global fallback)
+ * Resolve an instruction file path to the version that exists on disk.
+ * Resolution order:
+ *   1. instructions/{subId}/X.md           (subscription-level file)
+ *   2. instructions/X.md                  (legacy global fallback)
  *
  * If the stored path already contains a subscription or project prefix it is used
  * directly without substitution.
@@ -74,15 +73,8 @@ function resolveInstructionPath(filePath, subscriptionId, projectId) {
     return path.join(PROJECT_ROOT, filePath);
   }
 
-  if (subscriptionId && projectId) {
-    // 1. Per-board: instructions/{subId}/{projId}/X.md
-    const boardPath = path.join(GLOBAL_INSTRUCTIONS_DIR, subscriptionId, projectId, rest);
-    if (fs.existsSync(boardPath)) return boardPath;
-    // 2. Subscription-level: instructions/{subId}/X.md
-    const subPath = path.join(GLOBAL_INSTRUCTIONS_DIR, subscriptionId, rest);
-    if (fs.existsSync(subPath)) return subPath;
-  } else if (subscriptionId) {
-    // 2. Subscription-level only
+  if (subscriptionId) {
+    // 1. Subscription-level: instructions/{subId}/X.md
     const subPath = path.join(GLOBAL_INSTRUCTIONS_DIR, subscriptionId, rest);
     if (fs.existsSync(subPath)) return subPath;
   } else if (projectId) {

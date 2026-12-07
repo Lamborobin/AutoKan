@@ -5,10 +5,10 @@ const { v4: uuidv4 } = require('uuid');
 const { getDb } = require('../db');
 const { requirePermission, attachAgent, requireAuth } = require('../middleware/auth');
 const { triggerRunner } = require('../services/agentRunner');
-const { capabilityActions, defaultEnabledFor, enabledList, runModeOf, LIVE } = require('../services/effects');
+const { capabilityActions, defaultEnabledFor, enabledList, runModeOf, LIVE, notifyHumanActionMembers } = require('../services/effects');
 const { broadcast } = require('../sse');
 const { sendMentionEmail } = require('../services/emailService');
-const { createNotification, notifyHumanActionMembers } = require('../services/notificationsService');
+const { createNotification } = require('../services/notificationsService');
 const { PROJECT_ROOT } = require('../utils/instructions');
 
 const router = express.Router();
@@ -440,10 +440,8 @@ router.post('/:id/move', requirePermission('task:move'), (req, res) => {
 
   const updated = db.prepare('SELECT * FROM tasks WHERE id = ?').get(task.id);
 
-  // Column moves do NOT trigger runners. Runner dispatch is the responsibility of
-  // assignment events only (PATCH /tasks/:id with assigned_agent_id, or task creation
-  // with an agent already assigned). A move just relocates the task — to (re)start
-  // a runner on it, re-assign the agent from the dropdown.
+  // Column moves do NOT trigger runners. A move just relocates the task;
+  // work starts through POST /:id/start, and planning when the Planner is assigned.
 
   const fmtUpdated = fmt(updated);
   res.json(fmtUpdated);

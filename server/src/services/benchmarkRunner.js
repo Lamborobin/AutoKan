@@ -2,10 +2,11 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { v4: uuidv4 } = require('uuid');
-const Anthropic = require('@anthropic-ai/sdk');
+const runnersRegistry = require('../seed/runners.json');
 const { getDb } = require('../db');
 const { GLOBAL_INSTRUCTIONS_DIR, PROJECT_ROOT } = require('../utils/instructions');
 const { triggerRunner } = require('./agentRunner');
+const { API_TIMEOUT_MS, createMessage, withHardTimeout } = require('./aiClient');
 const { ACTION_HOOKS } = require('./actionHooks');
 const { costUsd } = require('./modelRegistry');
 
@@ -85,19 +86,10 @@ const CAPABILITY_POLL_TIMEOUT_MS = {
   [REGRESSION_TESTING_CAPABILITY]: 1200000,
 };
 
-let _client;
-function getClient() {
-  if (!_client) {
-    if (!process.env.ANTHROPIC_API_KEY) throw new Error('ANTHROPIC_API_KEY is not set in server/.env');
-    _client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
-  }
-  return _client;
-}
-
 function sleep(ms) { return new Promise(resolve => setTimeout(resolve, ms)); }
 
 // ── Context version snapshot ──────────────────────────────────────────────
-// Records which version of docs/rules.md + the active workspace/board docs
+// Records which version of the agent rules + the active workspace/board docs
 // were in force when a run executed, so the run stays interpretable even if
 // those files are edited later.
 function hashContent(content) {
@@ -111,7 +103,8 @@ function snapshotContextVersion(subscriptionId, projectId) {
     files.push({ path: label, hash: hashContent(fs.readFileSync(absPath, 'utf8')) });
   };
 
-  add('docs/rules.md', path.join(PROJECT_ROOT, 'docs', 'rules.md'));
+  add('APP-AGENT.md', path.join(PROJECT_ROOT, 'APP-AGENT.md'));
+  for (const doc of new Set(runnersRegistry.capabilities.flatMap(c => c.context_docs || []))) add(doc, path.join(PROJECT_ROOT, doc));
 
   if (subscriptionId) {
     const wsDir = path.join(GLOBAL_INSTRUCTIONS_DIR, subscriptionId);
@@ -156,7 +149,7 @@ function readProducedFile(relPath) {
 //
 //  - settledActions: task_logs action names that mean "this run is done, go score it"
 //  - outcomeSignals: which OUTCOME tool fired — the one that decides how the task was
-//    left. Same shape as the old Planning-only OUTCOME_TOOL_SIGNALS — see dev/agents.md's
+//    left. Same shape as the old Planning-only OUTCOME_TOOL_SIGNALS — see the agent reference's
 //    "Adding a New Agent Tool" checklist for when a new tool needs a row here.
 //  - toolsWithoutChecklist: outcome tools that never populate pm_checklist — Planning-only,
 //    other capabilities just leave this empty since they have no checklist concept.
@@ -167,7 +160,7 @@ function readProducedFile(relPath) {
 //    prose, so this can (and should) include more context than checkText needs.
 const CAPABILITY_PROBES = {
   [PLANNING_CAPABILITY]: {
-    settledActions: ['pm_question', 'pm_reviewed'],
+    settledActions: ['pm_question', 'pm_reviewed', 'human_action_requested'],
     outcomeSignals: [
       { tool: 'approve_task', test: (task) => task.pm_approval_status === 'approved' },
       { tool: 'suggest_split', test: (task, metadata) => !!metadata.split_proposal },
@@ -562,7 +555,7 @@ async function callJudge(task, logs, judgeRubric, capability = PLANNING_CAPABILI
     `Other actions taken: ${sideEffects.length ? sideEffects.join('; ') : '(none)'}`,
   ].join('\n');
 
-  const response = await getClient().messages.create({
+  const response = await withHardTimeout(signal => createMessage({
     ...GRADER_PARAMS,
     // Was 512 — same bug as agentRunner.js's max_tokens fixes: a model that spends
     // budget on internal reasoning before reaching its tool call can get cut off
@@ -610,7 +603,7 @@ ${BOARD_DOCS_ARE_CONTEXT}`,
       role: 'user',
       content: `Rule being probed: ${judgeRubric.instructions || '(no instructions provided)'}\nPass criteria: ${judgeRubric.pass_criteria || '(none provided)'}\n\nActual agent output:\n${outputSummary}`,
     }],
-  });
+  }, { signal }), API_TIMEOUT_MS, 'API call');
 
   const block = response.content.find(b => b.type === 'tool_use');
   const cost_usd = Math.round(costUsd(GRADER_MODEL, response.usage) * 1e6) / 1e6;
@@ -839,7 +832,7 @@ async function draftCaseFromBoard(projectId, subscriptionId, capability = PLANNI
     ? `\n\nAlready-drafted cases for this board — propose something meaningfully different (a different rule, scenario, or angle), do not restate these:\n${previousTitles.map(t => `- ${t}`).join('\n')}`
     : '';
 
-  const response = await getClient().messages.create({
+  const response = await withHardTimeout(signal => createMessage({
     ...GRADER_PARAMS,
     // Was 1200 — same bug as the other calls in this file; see callJudge's comment above.
     max_tokens: 4096,
@@ -865,7 +858,7 @@ ${BOARD_DOCS_ARE_CONTEXT}`,
     }],
     tool_choice: { type: 'tool', name: 'propose_case' },
     messages: [{ role: 'user', content: `Board's real rule documents:\n\n${docsBlock}${avoidBlock}` }],
-  });
+  }, { signal }), API_TIMEOUT_MS, 'API call');
 
   const block = response.content.find(b => b.type === 'tool_use');
   if (!block) throw new Error('Model did not propose a case.');
@@ -884,7 +877,7 @@ async function draftRubricForTask(title, description, projectId, subscriptionId,
     ? docs.map(d => `### ${d.name}\n${d.content}`).join('\n\n---\n\n')
     : '(This board has no board-level rule documents yet — judge against general System Behavior rules only.)';
 
-  const response = await getClient().messages.create({
+  const response = await withHardTimeout(signal => createMessage({
     ...GRADER_PARAMS,
     // Was 800 — same bug as the other calls in this file; see callJudge's comment above.
     // This is the exact call that was silently returning an empty {} rubric — cut off
@@ -905,7 +898,7 @@ ${BOARD_DOCS_ARE_CONTEXT}`,
       role: 'user',
       content: `Probing task:\nTitle: ${title}\nDescription: ${description}\n\nBoard's real rule documents:\n\n${docsBlock}`,
     }],
-  });
+  }, { signal }), API_TIMEOUT_MS, 'API call');
 
   const block = response.content.find(b => b.type === 'tool_use');
   return block ? (block.input.rubric || {}) : {};
