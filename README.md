@@ -57,9 +57,9 @@ AutoKan/
 ├── client/            # Live client repos — one subfolder per connected board (gitignored, local only)
 ├── client-templates/  # Tracked example client folders — copy into client/ to try the demo (see below)
 ├── docs/            # System Behavior — the one file the AI Context panel exposes to admins
-├── dev/             # Technical reference for contributors — architecture, API, decisions
+├── dev/             # Technical reference for contributors — architecture, design, decisions
 ├── instructions/    # Instruction files scoped by subscription and board
-├── server/          # Node.js + Express + SQLite API (port 3001)
+├── server/          # Node.js + Express + SQLite API (port 3001), database in server/data/
 │   └── src/
 │       ├── config/  # Stable IDs (constants.js), agent.config.json
 │       ├── db/      # Schema only (CREATE TABLE)
@@ -67,11 +67,8 @@ AutoKan/
 │       ├── routes/  # One file per resource group
 │       ├── services/# agentRunner, emailService
 │       └── utils/   # ids.js (generators), instructions.js (scaffolding)
-├── app/             # React frontend (Vite, port 5173)
-└── data/            # SQLite database (auto-created, gitignored)
+└── app/             # React frontend (Vite, port 5173)
 ```
-
-See `dev/architecture.md` for the full tree.
 
 ### Trying the demo client folders
 

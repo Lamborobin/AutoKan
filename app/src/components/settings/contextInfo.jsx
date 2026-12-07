@@ -49,7 +49,7 @@ const LAYERS = [
   {
     key: 'agent',
     label: 'Agent personality',
-    sub: 'Cosmetic personality — tone, sign-off, phrasing.',
+    sub: 'What is special about this agent — tone, habits and its own additions.',
     Icon: Sparkles,
   },
 ];

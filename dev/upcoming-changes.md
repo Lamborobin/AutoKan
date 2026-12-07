@@ -2,37 +2,33 @@
 
 Features that are planned or partially designed but not yet implemented. Read this file before starting a task that might overlap with planned work — to avoid building something that conflicts with the intended approach.
 
-Update this file when:
-- A new feature is planned (add it here)
-- A planned feature gets built — remove it from this file once it ships
-
 ---
 
 ## Not Yet Built
 
-  **File reading utility** — shared helper that detects file type and returns clean text/structure. Read-only, writes nothing. Formats: PDF (Claude native), Word/docx (`mammoth`), Excel/csv (`sheetjs`), PowerPoint/pptx (ZIP+XML), plain text, JSON, XML, YAML, SQL, DXF (AutoCAD text), IFC (construction BIM, STEP text), XBRL (financial XML), EDI (logistics text), HL7 v2, FHIR (JSON/XML), SCORM (ZIP+XML), Sketch/XD (ZIP+JSON), PSD layer metadata (`psd` library, MIT), Premiere/DaVinci project files (XML/JSON in ZIP), Unity/Unreal project files (YAML/JSON).
-  **Per-install allow-list for action hooks** — a capability's action surface is now declared (`actions` in `runners.json`, plus every registered hook implicitly) and each task carries the subset enabled for its run, so the per-capability half is built. What remains is per-*install* policy: an operator being able to block a capability from an action across every board at once, rather than task by task. Revisit when a deployment actually needs to differ from the registry defaults.
+- **File reading utility** — shared helper that detects file type and returns clean text/structure. Read-only, writes nothing. Formats: PDF (Claude native), Word/docx (`mammoth`), Excel/csv (`sheetjs`), PowerPoint/pptx (ZIP+XML), plain text, JSON, XML, YAML, SQL, DXF (AutoCAD text), IFC (construction BIM, STEP text), XBRL (financial XML), EDI (logistics text), HL7 v2, FHIR (JSON/XML), SCORM (ZIP+XML), Sketch/XD (ZIP+JSON), PSD layer metadata (`psd` library, MIT), Premiere/DaVinci project files (XML/JSON in ZIP), Unity/Unreal project files (YAML/JSON).
+- **A turn at every step** — when code reaches a given step (start, PR created, tests done) and the instructions name an action hook, the agent gets a short turn with the result so far. Without a hook, no model call.
+- **Check hook names on save** — warn when a hook name in an instruction doesn't exist, and suggest names while typing.
+- **Per-install allow-list for action hooks** — a capability's action surface is now declared (`actions` in `runners.json`, plus every registered hook implicitly) and each task carries the subset enabled for its run, so the per-capability half is built. What remains is per-*install* policy: an operator being able to block a capability from an action across every board at once, rather than task by task. Revisit when a deployment actually needs to differ from the registry defaults.
 
 - **Additional sectors — rollout priority.** Each needs an allow-list, seeded starter context, and a documented validation approach. Discuss and design before building.
-  1. `healthcare` — clinical protocols, training materials, regulatory submission checklists, literature summaries. Formats: PDF, Word, HL7, FHIR. Compliance rules (ICH/FDA) seeded as board context.
-  2. `legal` — contract review, clause verification, filing compliance, matter tracking. Formats: PDF, Word. High value — clear validation rules, approval chains already match the flow.
-  3. `finance` — audit workflows, reconciliation, financial reporting compliance. Formats: Excel, CSV, PDF, XBRL (SEC/IFRS reporting XML standard).
-  4. `aec` — architecture/engineering/construction. Design review, planning approval, spec compliance. Formats: PDF, DXF, IFC (Building Information Modeling open standard).
-  5. `logistics` — order management, shipment workflows, supplier compliance. Formats: CSV, Excel, EDI (purchase orders / invoices between companies).
-  6. `realestate` — deal pipelines, lease review, property management. Formats: PDF, Word, Excel. Mostly human-operated; agents useful for checklist and clause verification.
-  7. `government` — procurement, policy compliance, public reporting. Formats: PDF, Word, jurisdiction-specific XML. Agents useful for checklist verification, not drafting.
-  8. `hr` — hiring pipelines, onboarding, offer letter compliance. Formats: PDF, Word, Excel.
-  9. `education` — course development, curriculum review, accreditation compliance. Formats: Word, PDF, SCORM (ZIP-based eLearning packages).
+  1. `legal` — contract review, clause verification, filing compliance, matter tracking. Formats: PDF, Word. High value — clear validation rules, approval chains already match the flow.
+  2. `aec` — architecture/engineering/construction. Design review, planning approval, spec compliance. Formats: PDF, DXF, IFC (Building Information Modeling open standard).
+  3. `logistics` — order management, shipment workflows, supplier compliance. Formats: CSV, Excel, EDI (purchase orders / invoices between companies).
+  4. `realestate` — deal pipelines, lease review, property management. Formats: PDF, Word, Excel. Mostly human-operated; agents useful for checklist and clause verification.
+  5. `government` — procurement, policy compliance, public reporting. Formats: PDF, Word, jurisdiction-specific XML. Agents useful for checklist verification, not drafting.
+  6. `hr` — hiring pipelines, onboarding, offer letter compliance. Formats: PDF, Word, Excel.
+  7. `education` — course development, curriculum review, accreditation compliance. Formats: Word, PDF, SCORM (ZIP-based eLearning packages).
 
 - **Ownership / copyright notice** — add a proprietary copyright line (`© <Company>, all rights reserved`) to the README and a top-of-repo notice once the owning company name and IP terms are confirmed. Default stays all-rights-reserved (no `LICENSE` file) until the company decides on any public release.
 - **Clean v1 release** — eventually strip the development commit history and demo/seed data and push the result as a fresh repository, once the app is ready to ship.
 - **Test suite for AutoKan** — none today; AutoKan changes are verified by running the app (`npm run dev`) and observing behaviour, while client projects under `client/` test themselves. Add a real suite (Jest/Vitest) + a CI test step once the surface stabilises.
 - **Cloud mode** — when `CLOUD_MODE=true` (or `NODE_ENV=production`), hide the "Link local folder" tab in Connections; force GitHub workflow only. The `CLOUD_MODE` env var is the planned gate but the logic isn't implemented.
 - **Language picker** — UI language switching is designed (English default, user-selected language overrides) but the picker component and i18n system aren't built yet
-- **Per-agent LLM configuration — provider, model, and max tokens.** Only the model is configurable per agent today (`agents.model`); the provider is hardwired to Anthropic in `getClient()`, and `max_tokens` is a literal inside each handler in `agentRunner.js` — every one now 8192, raised from 4096 for planning after a single-turn run reached its outcome tool and never emitted the action hook its instructions asked for. All three belong on the agent, with the runner registry supplying defaults. Note that token budget was only one cause there: the planning handler is single-shot and never loops on tool results, so one turn has to carry both the outcome tool and any hook — a budget change cannot make that deterministic.
+- **Per-agent provider and max tokens** — set on the agent, with defaults from the runner registry.
 
 - **Add DeepSeek as an AI provider option** — extend the model registry (`server/src/config/models.json`, `server/src/services/modelRegistry.js`) and provider selection UI (`app/src/store/modelsSlice.js`) to support DeepSeek models alongside the existing providers.
-- **Specialised test runners** — the seeded Code Test Runner is intentionally narrow (automated test suite only). `perm_test_regression` (targeted regression checks for a specific bug fix) is now built — capability + runner entry in `server/src/seed/runners.json`, prompt file `instructions/sub_default/regression-test.md`, reusing the existing `test_with_retry` handler. Still to build: `perm_test_migration` (verify data state after a migration), `perm_test_infra` (verify environment / config health). Each gets its own capability entry + runner config + prompt file when built.
+- **Specialised test runners** — `perm_test_migration` (verify data state after a migration) and `perm_test_infra` (verify environment / config health).
 - **Test environment for scripted e2e tests** — the Code Test Runner starts an isolated environment (Docker on the user's machine first, cloud later), runs the project's e2e scripts such as Playwright, and shuts it down. Until then e2e scripts are skipped and reported as not run.
 - **QA tester** — a separate agent for what a script can't cover: it uses the app itself in the test environment. It first judges whether the task is testable, and hands it to Human Action with what's missing if not. Must not depend on tools specific to one AI provider.
 - **Feedback loop for missing tests** — missing unit or integration tests are only reported today. How that goes back to the developer is not specified yet.

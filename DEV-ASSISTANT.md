@@ -26,10 +26,9 @@ Add or change instructions in any of these markdown files without the user's agr
 | `dev/conventions.md` | Making any code change to AutoKan's own codebase — read before editing |
 | `dev/markdown.md` | Editing any markdown file — read before editing |
 | `dev/markdown-review.md` | The user asks to review, verify or optimise markdown — follow it |
-| `dev/agents.md` | Agent logic, flows, instruction file layering, escalation behavior |
+| `dev/agents.md` | Agent logic, pipeline, instruction layers, cost, agent tools |
 | `dev/frontend.md` | Any file under `app/src/` |
-| `dev/api.md` | Implementing, modifying, or calling API routes |
-| `dev/architecture.md` | Architectural design choices, structural decisions, system design |
+| `dev/architecture.md` | Where things belong, structure, runners, effects |
 | `dev/decisions.md` | Before reversing or changing a significant design decision |
 | `dev/upcoming-changes.md` | Before starting work that might overlap with planned features |
 
@@ -46,8 +45,7 @@ Add or change instructions in any of these markdown files without the user's agr
 | `dev/markdown.md` | A rule for writing or structuring markdown is agreed on | Imperative. No backstory. |
 | `dev/markdown-review.md` | The user changes what a markdown review should check | Short checklist. No backstory. |
 | `dev/agents.md` | Agent behavior, flows, or the instruction file system changes | Explanatory. Describes how agents behave, partially commands to follow. |
-| `dev/frontend.md` | A new component pattern, threshold, or store structure is established | Descriptive patterns with examples, rules, patterns, decisions only related to frontend or src folder |
-| `dev/api.md` | An API route is added, removed, or its behavior changes | Structured reference — tables of method / endpoint / description. Minimal prose. |
-| `dev/architecture.md` | A structural or system design decision is made | Descriptive narrative + diagrams. "The system does X by Y." |
+| `dev/frontend.md` | A frontend or design rule is agreed on | Short rules. No file lists. |
+| `dev/architecture.md` | A structural or system design decision is made | How the parts fit together and why. Nothing a search in the code answers. |
 | `dev/decisions.md` | A significant design decision is made or reversed | Past-tense, ADR-style ("we decided X because Y"). Plain-English and high-level — the *why*, not the implementation (that lives in the reference docs). Informational only — no rules, no how-to, no logic. |
 | `dev/upcoming-changes.md` | A feature is planned, agreed on, or completed | Future-tense bullets. One line per planned change. |

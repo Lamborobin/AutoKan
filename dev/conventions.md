@@ -18,9 +18,8 @@ Constraints for anyone (human or AI dev-assistant) changing AutoKan's own code. 
 
 **Folders** — create a new folder only for a genuinely new segment. First scan for an existing one; if none, ask the purpose and what files will live in it before creating. (System scaffolding like `instructions/{sub}/{proj}/` is exempt.)
 
-**Archive vs delete** — has dependents → archive (`archived_at`, `active = 0` for agents); no dependents → hard delete. `DELETE` returns `409 { has_dependencies: true }` when blocked. GET endpoints accept `?include_archived=true`.
+**Archive vs delete** — has dependents → archive (`archived_at`, `active = 0` for agents); no dependents → hard delete.
 
 **Other**
-- Agents identify to the API via the `X-Agent-Id: <agent_id>` header.
 - Before adding any timeout/delay/dedup constant, check whether `NOTIFICATION_DEDUP_SECONDS` (or a shared timing constant) already covers it — one knob per concept, not per feature. Ask before introducing a new configurable timeout.
 - All UI text and code is written in English.
