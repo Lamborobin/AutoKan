@@ -37,7 +37,7 @@ Add or change instructions in any of these markdown files without the user's agr
 
 | File | Update when | Tone |
 |---|---|---|
-| `CLAUDE.md` | The routing table changes (a role is added, removed, or renamed) | Terse — routing only, no prose buildup |
+| `CLAUDE.md` and `AGENTS.md` (keep identical) | The routing table changes (a role is added, removed, or renamed) | Terse — routing only, no prose buildup |
 | `APP-AGENT.md` | What an app agent must read or do changes | Terse, directive — a live instruction set, not reference material |
 | `DEV-ASSISTANT.md` (this file) | Dev-assistant workflow or this index changes | Terse, directive |
 | `README.md` | Tech stack, quick start, architecture/use case, or a development convention for changing AutoKan's code | Welcoming, informational — written for someone first opening the repo |

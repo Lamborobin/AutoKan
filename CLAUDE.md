@@ -1,6 +1,6 @@
 # Entry point
 
-CLAUDE.md is where every reader of this repo starts — human, app agent, or dev-assistant. It identifies your role, then routes you to the file with your actual instructions.
+This is where every reader of this repo starts — human, app agent, or dev-assistant. It identifies your role, then routes you to the file with your actual instructions.
 
 ## Which file is yours?
 
