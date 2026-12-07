@@ -192,6 +192,7 @@
       "column": "col_testing",
       "personality_file": "instructions/run-code-tests.md",
       "handler": "test_with_retry",
+      "model_on_fail_only": true,
       "tools": "testing_tools",
       "model_default": "claude-sonnet-5",
       "max_run_cost_usd": 0.1,
@@ -201,7 +202,7 @@
       "on_pass": { "column": "col_humanaction", "message": "Tests passed — ready for human sign-off" },
       "on_fail": { "column": "col_humanaction", "message": "Tests failed", "require_human_action": true },
       "on_block": { "column": "col_humanaction", "require_human_action": true },
-      "description": "Runs the project's automated test suite (npm test / pytest / etc), writes missing coverage tests, reports pass/fail. Narrow scope — escalates anything not shell-validatable. No automatic hand-off to the developer on fail — every failure goes to Human Action so a person decides what runs next."
+      "description": "Runs the test scripts in the project's package.json and reports the result. The model is called only when tests fail, to explain why. No automatic hand-off to the developer on fail — every failure goes to Human Action so a person decides what runs next."
     },
     {
       "id": "runner_run_regression_tests",
