@@ -10,7 +10,7 @@
     "install:all": "npm install && cd server && npm install && cd ../app && npm install",
     "build": "cd app && npm run build",
     "db:reset": "cd server && node scripts/reset-db.js",
-    "test": "echo \"AutoKan has no test suite yet — client projects under client/ run their own tests independently.\" && exit 0"
+    "test": "cd server && npm test"
   },
   "devDependencies": {
     "concurrently": "^8.2.2"
