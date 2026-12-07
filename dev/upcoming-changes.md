@@ -4,7 +4,7 @@ Planned but not built, in priority order.
 
 ## Next
 
-- **Compare old and new agent texts in the benchmark** — the texts were shortened in December 2026 without a real run. Do this before merging.
+- **Compare old and new agent texts in the benchmark** — the texts were shortened in December 2026 without a real run.
 - **CI step for the test suite** — run `npm test` on every PR.
 - **Check hook names on save** — warn when a hook name in an instruction doesn't exist, and suggest names while typing.
 - **Scoping action hooks** — settings for who may use which hook, for example per agent or board. Every layer can still ask for any hook in text. Not designed yet.
