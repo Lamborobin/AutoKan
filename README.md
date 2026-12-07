@@ -104,4 +104,4 @@ AutoKan is **proprietary software** — all rights reserved by the owning compan
 
 ## Documentation
 
-`CLAUDE.md` (Claude Code) and `AGENTS.md` (Codex) are the same entry point for every reader of this repo, human or AI. Technical and process reference material for contributors lives in `dev/`; the one agent-facing, admin-editable rules file lives in `docs/`.
+`CLAUDE.md` (Claude Code) and `AGENTS.md` (Codex) are the same entry point for AI readers of this repo. Technical and process reference material for contributors lives in `dev/`; the one agent-facing, admin-editable rules file lives in `docs/`.
