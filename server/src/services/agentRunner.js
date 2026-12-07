@@ -12,6 +12,7 @@ const { notifyHumanActionMembers, shouldPerform, recordEffect, EXTERNAL, PR_CREA
 const { writeFileSafe } = require('../utils/writeGuard');
 const { ACTION_HOOKS } = require('./actionHooks');
 const runnersRegistry = require('../seed/runners.json');
+const { countTests, describeTestResult } = require('../utils/testResults');
 const { AsyncLocalStorage } = require('async_hooks');
 const { loadModels, thinkingParams, costUsd } = require('./modelRegistry');
 
@@ -1550,6 +1551,8 @@ async function prepareTestContext(workDir, task) {
   const outputMax = Math.floor(PREP_TEST_OUTPUT_MAX / Math.max(runs.length, 1));
   for (const r of runs) {
     const run = await runBash(r.command, workDir);
+    r.success = run.success;
+    r.counts = countTests(run.output);
     const compact = compactTestOutput(run.output);
     const output = compact.length > outputMax
       ? `…[earlier output cut]\n${compact.slice(-outputMax)}` : compact;
@@ -1586,7 +1589,37 @@ async function prepareTestContext(workDir, task) {
   }
   if (included.length) sections.push(`### Source (${included.length} of ${code.length} code files — read others only if you need them)\n${included.join('\n\n')}`);
 
-  return sections.join('\n\n');
+  const ran = runs.filter(r => !(r.success && r.counts?.passed === 0));
+  return {
+    text: sections.join('\n\n'),
+    runs: ran,
+    result: describeTestResult({ runs: ran, types: PREP_TEST_TYPES, skippedE2e: outOfScope.length > 0 }),
+  };
+}
+
+const FAILURE_SUMMARY_TOOLS = new Set(['read_file', 'task_complete']);
+
+function recordTestsPassed(db, task, agent, runner, summary) {
+  db.prepare('UPDATE tasks SET progress = 100, column_id = ? WHERE id = ?').run('col_humanaction', task.id);
+  db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, message) VALUES (?, ?, ?, ?, ?)`)
+    .run(uuidv4(), task.id, agent.id, 'tests_passed', summary);
+  db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, from_column, to_column, message) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+    .run(uuidv4(), task.id, agent.id, 'moved', 'col_testing', 'col_humanaction', 'Tests passed — ready for human sign-off');
+  console.log(`[AgentRunner][${runner.id}][${task.id}] tests passed → Human Action (awaiting sign-off)`);
+  notifyHumanActionMembers(db, task.id, 'Tests passed — ready for sign-off').catch(() => {});
+  broadcastTask(db, task.id);
+}
+
+function requestHumanForTests(db, task, agent, runner, reason) {
+  db.prepare('UPDATE tasks SET column_id = ?, requires_human_action = 1, human_action_reason = ? WHERE id = ?')
+    .run('col_humanaction', reason, task.id);
+  db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, message) VALUES (?, ?, ?, ?, ?)`)
+    .run(uuidv4(), task.id, agent.id, 'human_action_requested', reason);
+  db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, from_column, to_column, message) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+    .run(uuidv4(), task.id, agent.id, 'moved', task.column_id, 'col_humanaction', reason);
+  console.log(`[AgentRunner][${runner.id}][${task.id}] → Human Action: ${reason}`);
+  notifyHumanActionMembers(db, task.id, reason).catch(() => {});
+  broadcastTask(db, task.id);
 }
 
 async function runTestWithRetry(task, agent, runner) {
@@ -1606,6 +1639,19 @@ async function runTestWithRetry(task, agent, runner) {
   const metadata = JSON.parse(task.metadata || '{}');
   const retryCount = metadata.test_retry_count || 0;
   const prepared = await prepareTestContext(workDir, task);
+  const summarizeFailuresOnly = !!runner.model_on_fail_only;
+  const resultPrefix = summarizeFailuresOnly ? `${prepared.result} ` : '';
+
+  if (summarizeFailuresOnly) {
+    if (!prepared.runs.length) {
+      requestHumanForTests(db, task, agent, runner, prepared.result);
+      return;
+    }
+    if (prepared.runs.every(r => r.success)) {
+      recordTestsPassed(db, task, agent, runner, prepared.result);
+      return;
+    }
+  }
 
   const initialPrompt = [
     contextBlock ? `## Context Files\n${contextBlock}` : '',
@@ -1618,10 +1664,13 @@ async function runTestWithRetry(task, agent, runner) {
     `Priority: ${task.priority} | Complexity: ${task.complexity}`,
     retryCount > 0 ? `\n⚠️ This is retry #${retryCount} — the previous test run failed.` : '',
     ``,
-    prepared,
+    prepared.text,
     ``,
-    loadRunnerPrompt('test-with-retry'),
+    loadRunnerPrompt(summarizeFailuresOnly ? 'test-failure-summary' : 'test-with-retry'),
   ].filter(Boolean).join('\n');
+  const tools = summarizeFailuresOnly
+    ? getToolSet(runner).filter(t => FAILURE_SUMMARY_TOOLS.has(t.name))
+    : getToolSet(runner);
 
   const messages = [{ role: 'user', content: initialPrompt }];
 
@@ -1637,16 +1686,8 @@ async function runTestWithRetry(task, agent, runner) {
 
   for (let i = 0; i < MAX_ITERATIONS && !completed; i++) {
     if (Date.now() - startedAt > MAX_DURATION_MS) {
-      const reason = `Exceeded ${MAX_DURATION_MS / 1000}s without completing — likely a stuck generation or a task too large for one pass.`;
-      db.prepare('UPDATE tasks SET column_id = ?, requires_human_action = 1, human_action_reason = ? WHERE id = ?')
-        .run('col_humanaction', reason, taskId);
-      db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, message) VALUES (?, ?, ?, ?, ?)`)
-        .run(uuidv4(), taskId, agent.id, 'human_action_requested', reason);
-      db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, from_column, to_column, message) VALUES (?, ?, ?, ?, ?, ?, ?)`)
-        .run(uuidv4(), taskId, agent.id, 'moved', task.column_id, 'col_humanaction', reason);
-      console.log(`[AgentRunner][${runner.id}][${taskId}] exceeded time limit → Human Action`);
-      notifyHumanActionMembers(db, taskId, reason).catch(() => {});
-      broadcastTask(db, taskId);
+      const reason = `${resultPrefix}Exceeded ${MAX_DURATION_MS / 1000}s without completing — likely a stuck generation or a task too large for one pass.`;
+      requestHumanForTests(db, task, agent, runner, reason);
       completed = true;
       break;
     }
@@ -1662,22 +1703,15 @@ async function runTestWithRetry(task, agent, runner) {
         // though this handler hasn't hit it yet — same multi-turn tool-loop shape.
         max_tokens: 8192,
         system: cachedSystem(systemPrompt),
-        tools: getToolSet(runner),
+        tools,
         messages,
       }, { signal }), 150000, 'API call');
     } catch (err) {
       // Escalate with the specific error, then mark resolved so escalateStalled
       // below doesn't escalate (and notify) a second time with a generic reason.
-      const reason = stopReason(err, 'test run');
+      const reason = `${resultPrefix}${stopReason(err, 'test run')}`;
       console.error(`[AgentRunner][${runner.id}][${taskId}] API error:`, err.message);
-      db.prepare('UPDATE tasks SET column_id = ?, requires_human_action = 1, human_action_reason = ? WHERE id = ?')
-        .run('col_humanaction', reason, taskId);
-      db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, message) VALUES (?, ?, ?, ?, ?)`)
-        .run(uuidv4(), taskId, agent.id, 'human_action_requested', reason);
-      db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, from_column, to_column, message) VALUES (?, ?, ?, ?, ?, ?, ?)`)
-        .run(uuidv4(), taskId, agent.id, 'moved', task.column_id, 'col_humanaction', reason);
-      notifyHumanActionMembers(db, taskId, reason).catch(() => {});
-      broadcastTask(db, taskId);
+      requestHumanForTests(db, task, agent, runner, reason);
       completed = true;
       break;
     }
@@ -1719,15 +1753,10 @@ async function runTestWithRetry(task, agent, runner) {
         result = { success: true };
 
       } else if (block.name === 'task_complete') {
-        const { passed, summary } = block.input;
+        const summary = `${resultPrefix}${block.input.summary}`;
+        const passed = block.input.passed && !summarizeFailuresOnly;
         if (passed) {
-          db.prepare('UPDATE tasks SET progress = 100, column_id = ? WHERE id = ?').run('col_humanaction', taskId);
-          db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, message) VALUES (?, ?, ?, ?, ?)`)
-            .run(uuidv4(), taskId, agent.id, 'tests_passed', summary);
-          db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, from_column, to_column, message) VALUES (?, ?, ?, ?, ?, ?, ?)`)
-            .run(uuidv4(), taskId, agent.id, 'moved', 'col_testing', 'col_humanaction', 'Tests passed — ready for human sign-off');
-          console.log(`[AgentRunner][${runner.id}][${taskId}] tests passed → Human Action (awaiting sign-off)`);
-          notifyHumanActionMembers(db, taskId, 'Tests passed — ready for sign-off').catch(() => {});
+          recordTestsPassed(db, task, agent, runner, summary);
         } else {
           const newRetryCount = retryCount + 1;
           if (newRetryCount > MAX_RETRIES) {
@@ -1795,7 +1824,7 @@ async function runTestWithRetry(task, agent, runner) {
   }
 
   // Fell out of the loop with no outcome tool called — do not leave this silent.
-  if (!completed) escalateStalled(task, agent, runner);
+  if (!completed) escalateStalled(task, agent, runner, { resultPrefix });
 }
 
 // Every tool-loop handler can fall out of its loop without the agent ever calling
@@ -1807,9 +1836,9 @@ async function runTestWithRetry(task, agent, runner) {
 // and a human sees why. Worded to cover both causes, since the specific one is
 // already in the task log (an API error leaves its own note).
 function escalateStalled(task, agent, runner, opts) {
-  const { worktreePath, repoPath } = opts || {};
+  const { worktreePath, repoPath, resultPrefix = '' } = opts || {};
   const db = getDb();
-  const reason = 'The agent stopped without completing the task or asking for help. Its work so far is in the task log — please review and decide what to do next.';
+  const reason = `${resultPrefix}The agent stopped without completing the task or asking for help. Its work so far is in the task log — please review and decide what to do next.`;
   db.prepare('UPDATE tasks SET column_id = ?, requires_human_action = 1, human_action_reason = ? WHERE id = ?')
     .run('col_humanaction', reason, task.id);
   db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, message) VALUES (?, ?, ?, ?, ?)`)

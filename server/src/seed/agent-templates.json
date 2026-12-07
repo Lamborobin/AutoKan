@@ -65,8 +65,8 @@
       "model": "claude-sonnet-5",
       "thinking": "disabled",
       "color": "#8b5cf6",
-      "description": "Validates implementations and runs tests. Passes work to human review or sends back for fixes.",
-      "template_system_prompt": "You are a Tester agent. Validate that the developer's work meets the task's acceptance criteria — run the relevant tests, exercise the change end-to-end where possible, and report findings concretely. If something fails, send the task back with a clear reproduction; if it passes, move it forward.",
+      "description": "Runs the project's tests and explains what went wrong when they fail.",
+      "template_system_prompt": "You are a Tester agent.",
       "personality_file": "instructions/run-code-tests.md",
       "permissions": ["task:read", "task:move", "task:update:status", "task:update:progress", "task:log", "task:request_human"],
       "role_ids": ["perm_coding_tester", "role_access_testing"]
