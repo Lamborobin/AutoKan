@@ -84,7 +84,7 @@ function validateWritePath(relPath, capabilityId, context = {}) {
   }
 
   const patterns = parsePatterns(cap.write_access, context);
-  const normalized = relPath.replace(/\\/g, '/');
+  const normalized = path.posix.normalize(relPath.replace(/\\/g, '/'));
 
   if (!patterns.some(p => matchesPattern(normalized, p))) {
     return {

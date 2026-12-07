@@ -3,7 +3,7 @@ const fs = require('fs');
 const path = require('path');
 const https = require('https');
 const { v4: uuidv4 } = require('uuid');
-const { exec, execSync } = require('child_process');
+const { exec, execSync, execFileSync } = require('child_process');
 const util = require('util');
 const { getDb } = require('../db');
 const { broadcast } = require('../sse');
@@ -319,7 +319,7 @@ function workflowVarsFor(repo, task) {
   }
 
   const branchIntro = "You are working in an isolated git worktree of this project, already checked out on branch " + '`' + "feature/" + taskId + '`' + ". Do NOT run " + '`' + "git checkout" + '`' + " or " + '`' + "git worktree" + '`' + " — you are already on the correct branch.";
-  const commitStep = "2. " + '`' + "git add -A && git commit -m \"[" + taskId + "] " + taskTitle + "\"" + '`';
+  const commitStep = "2. Commit all changes, with a message that starts with `[" + taskId + "]` and says what changed";
 
   if (!repo.hasRemote) {
     return {
@@ -374,6 +374,58 @@ function removeWorktree(worktreePath, repoPath) {
   }
 }
 
+
+async function checkoutForTesting(task, repoPath) {
+  const repo = detectRepo(repoPath);
+  if (!repo.isRepo) return null;
+  const git = (command) => execSync(`git ${command}`, { cwd: repoPath, stdio: 'pipe' }).toString().trim();
+  const branch = `feature/${task.id}`;
+  let commit = null;
+  try { commit = git(`rev-parse --verify "refs/heads/${branch}"`); } catch {}
+  if (repo.hasRemote) {
+    try {
+      await execAsync(`git fetch origin "refs/heads/${branch}"`, { cwd: repoPath, timeout: 30000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
+      const fetched = git('rev-parse FETCH_HEAD');
+      if (commit) git(`merge-base --is-ancestor ${commit} ${fetched}`);
+      commit = fetched;
+    } catch {}
+  }
+  if (!commit) return null;
+
+  const dir = `${worktreePathFor(task.id, repoPath)}-test`;
+  removeTestCheckout(dir, repoPath);
+  try {
+    git(`worktree add --detach "${dir}" ${commit}`);
+  } catch (err) {
+    throw new Error(`the task's code could not be checked out for testing. ${err.message}`);
+  }
+  for (const name of fs.readdirSync(repoPath).filter(n => n.startsWith('.env'))) {
+    const target = path.join(dir, name);
+    if (!fs.existsSync(target)) fs.cpSync(path.join(repoPath, name), target, { recursive: true });
+  }
+  return { dir, branch, commit };
+}
+
+function removeTestCheckout(dir, repoPath) {
+  if (!fs.existsSync(dir)) return;
+  removeWorktree(dir, repoPath);
+  try {
+    fs.rmSync(dir, { recursive: true, force: true });
+    execSync('git worktree prune', { cwd: repoPath, stdio: 'pipe' });
+  } catch (err) {
+    console.error(`[AgentRunner] Failed to clean up ${dir}:`, err.message);
+  }
+}
+
+function saveNewTests(task, checkout, files) {
+  const git = (...args) => execFileSync('git', args, { cwd: checkout.dir, stdio: 'pipe' }).toString().trim();
+  if (files.length) {
+    git('add', '--', ...files);
+    if (git('diff', '--cached', '--name-only')) git('commit', '-m', `[${task.id}] Add tests`);
+  }
+  const head = git('rev-parse', 'HEAD');
+  if (head !== checkout.commit) git('branch', '-f', checkout.branch, head);
+}
 
 // Lazy-init so dotenv has time to load before we read the key
 let _client = null;
@@ -489,9 +541,10 @@ function stopReason(err) {
 // a lockfile read) would be re-billed for the rest of the run. Keep the head, which
 // is where the answer usually is, and say that it was cut.
 const TOOL_RESULT_MAX_CHARS = 10000;
-function clipToolResult(text) {
-  if (text.length <= TOOL_RESULT_MAX_CHARS) return text;
-  return `${text.slice(0, TOOL_RESULT_MAX_CHARS)}\n…[output cut: ${text.length - TOOL_RESULT_MAX_CHARS} more characters not shown]`;
+const DOCUMENT_MAX_CHARS = 60000;
+function clipToolResult(text, max = TOOL_RESULT_MAX_CHARS) {
+  if (text.length <= max) return text;
+  return `${text.slice(0, max)}\n…[output cut: ${text.length - max} more characters not shown]`;
 }
 
 // The Anthropic SDK's own err.message is `${status} ${rawJsonBody}` — technically
@@ -519,13 +572,13 @@ const CHECKLIST_ITEM_SCHEMA = {
 const CLARIFICATION_TOOLS = [
   {
     name: 'ask_question',
-    description: 'Send a clarifying message to the human. Lead with a one-sentence summary of what you understand is being built. Then list open questions as a numbered list — ask everything at once on first contact. On follow-up: ask at most ONE targeted question. Always provide the updated checklist with resolved items marked. Checklist items must be plain client-friendly decisions, not technical steps. If the task seems large, include a task breakdown suggestion in the message.',
+    description: 'Ask the human everything that is still open, in one message. Always provide the updated checklist with resolved items marked.',
     input_schema: {
       type: 'object',
       properties: {
         question: {
           type: 'string',
-          description: 'Your message to the human. On first contact write all questions as a numbered list: "1. ... 2. ... 3. ...". On follow-up write one focused question only.'
+          description: 'Your message to the human, with the questions as a numbered list: "1. ... 2. ... 3. ...".'
         },
         checklist: {
           type: 'array',
@@ -538,27 +591,27 @@ const CLARIFICATION_TOOLS = [
   },
   {
     name: 'approve_task',
-    description: 'Approve the task when ALL checklist items are resolved and you are fully satisfied it is ready for a developer.',
+    description: 'Approve the task when ALL checklist items are resolved and the work can start.',
     input_schema: {
       type: 'object',
       properties: {
         comment: {
           type: 'string',
-          description: "A clear requirements summary written so both the client and developer can understand it. Structure it as: **What to build** (plain description of the feature), **Key decisions** (what was agreed during planning), **Done when** (concrete acceptance criteria). Keep it concise — 3-6 bullet points max."
+          description: "A clear requirements summary written so both the client and the person doing the work can understand it. Structure it as: **What to deliver** (one plain sentence), **Key decisions** (what was agreed during planning), **Done when** (concrete acceptance criteria). Keep it concise — 3-6 bullet points max."
         },
         acceptance_criteria: {
           type: 'string',
-          description: "Concrete, testable acceptance scenarios derived from the Done-when bullets. Write as a bullet list — each item should be independently verifiable (e.g. '• Clicking Makeup in nav opens the category page with Lips, Eyes, Face subcategories'). These will be saved as the task's acceptance criteria and used by whichever runner validates the work later."
+          description: "Concrete, testable acceptance scenarios derived from the Done-when bullets. Write as a bullet list — each item should be independently verifiable. These will be saved as the task's acceptance criteria and used by whichever runner validates the work later."
         },
         priority: {
           type: 'string',
           enum: ['low', 'medium', 'high', 'critical'],
-          description: "Your assessment of how urgent this task is for the business. critical = blocks the product or revenue; high = important soon; medium = planned improvement; low = nice-to-have."
+          description: "Your assessment of how urgent this task is for the business. critical = blocks the business; high = important soon; medium = planned improvement; low = nice-to-have."
         },
         complexity: {
           type: 'string',
           enum: ['low', 'medium', 'high'],
-          description: "Your estimate of implementation effort/risk. low = simple isolated change; medium = touches multiple areas or has moderate risk; high = significant architectural change, cross-cutting concerns, or high uncertainty."
+          description: "Your estimate of effort and risk. low = simple and isolated; medium = touches several areas or has moderate risk; high = extensive work or high uncertainty."
         },
         checklist: {
           type: 'array',
@@ -644,7 +697,7 @@ If nothing genuinely reusable was learned in this conversation, omit this field 
 
 // Reads an instruction file. Returns '' if missing — instruction files are ADDITIVE
 // PERSONALITY, never required for the runner to function. Missing is logged once so
-// it's visible to operators, but the agent runs fine via the baked-in baseline below.
+// it's visible to operators, but the agent runs fine without it.
 const _warnedMissing = new Set();
 function readFile(filePath, subscriptionId, projectId) {
   if (!filePath) return '';
@@ -655,7 +708,7 @@ function readFile(filePath, subscriptionId, projectId) {
     const key = `${filePath}|${subscriptionId || ''}|${projectId || ''}`;
     if (!_warnedMissing.has(key)) {
       _warnedMissing.add(key);
-      console.warn(`[AgentRunner] Personality file not found: ${filePath} (sub=${subscriptionId}, proj=${projectId}). Runner will continue using the baked-in baseline + any other available context layers.`);
+      console.warn(`[AgentRunner] Personality file not found: ${filePath} (sub=${subscriptionId}, proj=${projectId}). Runner will continue with the other context layers.`);
     }
     return '';
   }
@@ -710,7 +763,7 @@ function safeListMd(folder, excludeBasenames = new Set()) {
   } catch { return []; }
 }
 
-// Build the context block that goes into every agent's initial user message.
+// Build the context files that go into every agent's system prompt.
 // Sources, all optional, all dedup'd:
 //   1. Global files (APP-AGENT.md). AutoKan's own README.md used to be added for coder
 //      capabilities — it describes AutoKan, not the board's project, and was re-billed
@@ -718,28 +771,28 @@ function safeListMd(folder, excludeBasenames = new Set()) {
 //   2. Capability docs — docs/ files mapped to the agent's capability via
 //      context_docs in runners.json (every app agent gets docs/rules.md)
 //   3. Workspace context — auto-scan top-level .md in instructions/{sub}/
-//      (excluding runner personality files — those go into the system prompt)
+//      (excluding runner personality files — those are added as the agent's role)
 //   4. Board context — auto-scan top-level .md in instructions/{sub}/{proj}/
 function buildContextBlock(agent, subscriptionId, projectId) {
-  const sections = [];
+  const context = { global: [], workspace: [], board: [] };
   const includedAbsPaths = new Set();
 
-  function pushFromAbs(absPath, label) {
+  function pushFromAbs(group, absPath, label) {
     if (includedAbsPaths.has(absPath)) return;
     const content = readAbs(absPath);
     if (!content) return;
     includedAbsPaths.add(absPath);
-    sections.push(`## [${label}]\n${content}`);
+    context[group].push(`## [${label}]\n${content}`);
   }
 
   // 1. Global files
-  pushFromAbs(path.join(PROJECT_ROOT, 'APP-AGENT.md'), 'APP-AGENT');
+  pushFromAbs('global', path.join(PROJECT_ROOT, 'APP-AGENT.md'), 'APP-AGENT');
 
   // 2. Capability docs mapped in runners.json (context_docs) — e.g. docs/rules.md
   const capability = getAgentCapability(agent);
   const capDef = capability ? runnersRegistry.capabilities.find(c => c.id === capability) : null;
   for (const docPath of (capDef?.context_docs || [])) {
-    pushFromAbs(path.join(PROJECT_ROOT, docPath), path.basename(docPath, '.md').toUpperCase());
+    pushFromAbs('global', path.join(PROJECT_ROOT, docPath), path.basename(docPath, '.md').toUpperCase());
   }
 
   // 3. Workspace context (subscription-level)
@@ -747,6 +800,7 @@ function buildContextBlock(agent, subscriptionId, projectId) {
     const workspaceFolder = path.join(PROJECT_ROOT, 'instructions', subscriptionId);
     for (const fileName of safeListMd(workspaceFolder, RUNNER_PERSONALITY_BASENAMES)) {
       pushFromAbs(
+        'workspace',
         path.join(workspaceFolder, fileName),
         `WORKSPACE/${fileName.replace('.md', '').toUpperCase()}`,
       );
@@ -780,31 +834,22 @@ function buildContextBlock(agent, subscriptionId, projectId) {
       // front matter both mean "visible to everyone", same as client.md/project.md.
       if (allowed && allowed.length && (!agentCap || !allowed.includes(agentCap))) continue;
       includedAbsPaths.add(absPath);
-      if (body) sections.push(`## [BOARD/${fileName.replace('.md', '').toUpperCase()}]\n${body}`);
+      if (body) context.board.push(`## [BOARD/${fileName.replace('.md', '').toUpperCase()}]\n${body}`);
     }
   }
 
-  return sections.join('\n\n---\n\n');
-}
-
-// Minimal baked-in baseline. Used when ALL personality layers are missing or empty —
-// guarantees the model always has something identifying its role. The agent's own
-// system_prompt and the template's fallback are ADDITIVE personality on top.
-function bakedBaseline(runner) {
-  const cap = runner?.capability || 'agent';
-  const col = runner?.column || 'this column';
-  return `You are an agent operating in AutoKan. Your assigned capability is "${cap}" and you have been triggered because a task landed in ${col}. Use the tools provided to do your job, escalate via request_human when uncertain, and don't fake completion. The personality and methodology guidance in your system prompt is additive context — if any of it appears missing, fall back to honest, careful default behaviour for your capability.`;
+  return context;
 }
 
 function buildSystemPrompt(agent, runner, subscriptionId, projectId) {
   // Personality file: runner's wins when present (defines the flow for this
   // capability+column pair). Falls back to the agent's. Both are OPTIONAL —
-  // missing files yield '' and the baseline below ensures we still have a system prompt.
+  // missing files yield '' and the other layers still apply.
   const personalityFile = runner?.personality_file || agent.personality_file || '';
   const fileContent = readFile(personalityFile, subscriptionId, projectId);
 
-  // Per-agent personality (layer 6): the agent's own system_prompt always applies
-  // when set. Template personality (layer 5) is fetched fresh from agent_templates
+  // Per-agent personality (layer 7): the agent's own system_prompt always applies
+  // when set. Template personality is fetched fresh from agent_templates
   // (so template edits propagate) and used as the fallback for agents created from
   // a template that haven't customised. No dependency on is_template — a from-scratch
   // agent's own system_prompt is honoured too.
@@ -816,12 +861,35 @@ function buildSystemPrompt(agent, runner, subscriptionId, projectId) {
   }
   const agentPersonality = agent.system_prompt || templatePersonality || '';
 
-  // Assemble: agent personality + capability personality (file). Both optional.
-  const layered = [agentPersonality, fileContent].filter(Boolean).join('\n\n---\n\n');
+  const context = buildContextBlock(agent, subscriptionId, projectId);
 
-  // If absolutely nothing came through, fall back to the baked-in baseline so the
-  // model always has SOMETHING identifying its role and stance.
-  return layered || bakedBaseline(runner);
+  return [
+    ...context.global,
+    fileContent && `## [ROLE]\n${fileContent}`,
+    ...context.workspace,
+    ...context.board,
+    agentPersonality && `## [AGENT]\n${agentPersonality}`,
+  ].filter(Boolean).join('\n\n---\n\n');
+}
+
+const HISTORY_MAX_ENTRIES = 20;
+const HISTORY_ENTRY_MAX_CHARS = 2000;
+
+function taskHistory(db, taskId) {
+  const entries = db.prepare(`
+    SELECT 'Person' AS who, content AS text, created_at, 1 AS position FROM task_comments WHERE task_id = ?
+    UNION ALL
+    SELECT CASE action WHEN 'human_rejected' THEN 'Person' ELSE 'Agent' END, message, created_at, 0 FROM task_logs
+    WHERE task_id = ? AND action IN ('human_action_requested', 'tests_failed', 'human_rejected')
+    ORDER BY created_at DESC, position DESC LIMIT ${HISTORY_MAX_ENTRIES}
+  `).all(taskId, taskId).reverse();
+  if (!entries.length) return '';
+  return [
+    '\n## Comments and earlier stops',
+    'Oldest first. If a person has changed or answered something here, that applies.',
+    ...entries.map(e => `- ${e.who}: ${clipToolResult((e.text || '').replace(/@\[([^\]]+)\]\([^)]+\)/g, '@$1'), HISTORY_ENTRY_MAX_CHARS)}`),
+    '',
+  ].join('\n');
 }
 
 async function runClarifyAndApprove(task, agent, runner) {
@@ -843,7 +911,6 @@ async function runClarifyAndApprove(task, agent, runner) {
   const project = task.project_id ? db.prepare('SELECT subscription_id FROM projects WHERE id = ?').get(task.project_id) : null;
   const subscriptionId = project?.subscription_id || null;
   const systemPrompt = buildSystemPrompt(agent, runner, subscriptionId, task.project_id);
-  const contextBlock = buildContextBlock(agent, subscriptionId, task.project_id);
 
   // Build a clear picture of the task + conversation so far
   const conversationText = conversationLogs.length === 0
@@ -883,13 +950,13 @@ async function runClarifyAndApprove(task, agent, runner) {
   });
 
   const userMessage = [
-    contextBlock ? `## Context Files\n${contextBlock}` : '',
     `## Task to Review`,
     `ID: ${task.id}`,
     `Title: ${task.title}`,
     `Description: ${task.description || '(no description provided)'}`,
     `Acceptance Criteria: ${task.acceptance_criteria || '(none)'}`,
     `Priority: ${task.priority} | Complexity: ${task.complexity}`,
+    taskHistory(db, task.id),
     ``,
     `## Planning Conversation So Far`,
     conversationText,
@@ -1041,7 +1108,7 @@ async function runClarifyAndApprove(task, agent, runner) {
   // did before, and this cannot become a loop.
   const calledHook = response.content.some(b => b.type === 'tool_use' && b.name === 'invoke_action_hook');
   const outcomeFired = outcomeBlockOf(response);
-  const expectedHooks = hooksNamedIn(systemPrompt + '\n' + contextBlock);
+  const expectedHooks = hooksNamedIn(systemPrompt);
   if (outcomeFired && !calledHook && expectedHooks.length) {
     try {
       const toolResults = response.content
@@ -1102,7 +1169,7 @@ const CLIENT_DIR = path.join(PROJECT_ROOT, 'client');
 const IMPLEMENTATION_TOOLS = [
   {
     name: 'bash',
-    description: 'Execute a shell command (git, gh, npm, etc.). Working directory is the repo root.',
+    description: 'Execute a shell command (git, npm, etc.). Working directory is the project root.',
     input_schema: {
       type: 'object',
       properties: {
@@ -1117,7 +1184,7 @@ const IMPLEMENTATION_TOOLS = [
     input_schema: {
       type: 'object',
       properties: {
-        path: { type: 'string', description: 'Path relative to the repo root (e.g. client/src/App.jsx)' }
+        path: { type: 'string', description: 'Path relative to the project root' }
       },
       required: ['path']
     }
@@ -1128,7 +1195,7 @@ const IMPLEMENTATION_TOOLS = [
     input_schema: {
       type: 'object',
       properties: {
-        path: { type: 'string', description: 'Path relative to repo root' },
+        path: { type: 'string', description: 'Path relative to the project root' },
         content: { type: 'string', description: 'Full file content' }
       },
       required: ['path', 'content']
@@ -1172,6 +1239,7 @@ const IMPLEMENTATION_TOOLS = [
 ];
 
 const BASH_FORBIDDEN = [
+  { pattern: /(^|[;&|(\n])\s*gh(\.exe)?(\s|$)/, reason: 'The gh command is not allowed — the server handles pull requests.' },
   { pattern: /git\s+merge\b/, reason: 'Merging branches is not allowed — the server handles PR merging.' },
   { pattern: /git\s+push\b(?!.*feature\/)/, reason: 'Only pushing to feature/* branches is allowed.' },
   { pattern: /git\s+push\s+.*\b(master|main)\b/, reason: 'Pushing directly to master/main is not allowed.' },
@@ -1200,16 +1268,21 @@ const BUILD_TIMEOUT_MS = 180000;
 const BUILD_OUTPUT_MAX = 4000;
 const MAX_FAILED_BUILDS = 3;
 
+async function installDependencies(workDir) {
+  let pkg;
+  try { pkg = JSON.parse(fs.readFileSync(path.join(workDir, 'package.json'), 'utf8')); } catch { return { success: true }; }
+  const needsInstall = (pkg.dependencies || pkg.devDependencies) && !fs.existsSync(path.join(workDir, 'node_modules'));
+  if (!needsInstall) return { success: true };
+  const hasLock = fs.existsSync(path.join(workDir, 'package-lock.json'));
+  return runBash(hasLock ? 'npm ci' : 'npm install --no-package-lock', workDir, BUILD_TIMEOUT_MS);
+}
+
 async function checkBuild(workDir) {
   let pkg;
   try { pkg = JSON.parse(fs.readFileSync(path.join(workDir, 'package.json'), 'utf8')); } catch { return { success: true }; }
   if (!pkg.scripts?.build) return { success: true };
-  const needsInstall = (pkg.dependencies || pkg.devDependencies) && !fs.existsSync(path.join(workDir, 'node_modules'));
-  if (needsInstall) {
-    const hasLock = fs.existsSync(path.join(workDir, 'package-lock.json'));
-    const install = await runBash(hasLock ? 'npm ci' : 'npm install --no-package-lock', workDir, BUILD_TIMEOUT_MS);
-    if (!install.success) return { success: false, output: install.output.slice(-BUILD_OUTPUT_MAX) };
-  }
+  const install = await installDependencies(workDir);
+  if (!install.success) return { success: false, output: install.output.slice(-BUILD_OUTPUT_MAX) };
   const build = await runBash('npm run build', workDir, BUILD_TIMEOUT_MS);
   return { success: build.success, output: build.output.slice(-BUILD_OUTPUT_MAX) };
 }
@@ -1234,6 +1307,16 @@ function listFilesInDir(relPath, baseDir) {
   } catch {
     return null;
   }
+}
+
+function canReadForBoard(relPath, clientPath, subscriptionId, projectId) {
+  const roots = [path.join(PROJECT_ROOT, clientPath)];
+  if (subscriptionId && projectId) roots.push(path.join(PROJECT_ROOT, 'instructions', subscriptionId, projectId));
+  const target = path.resolve(PROJECT_ROOT, relPath || '');
+  return roots.some(root => {
+    const rel = path.relative(root, target);
+    return !rel.startsWith('..') && !path.isAbsolute(rel);
+  });
 }
 
 async function runImplementInWorktree(task, agent, runner) {
@@ -1274,10 +1357,8 @@ async function runImplementInWorktree(task, agent, runner) {
         `${clientPath} is not a git repository — editing it directly. No branch isolation, and push/PR steps will be recorded rather than performed.`);
   }
   const systemPrompt = buildSystemPrompt(agent, runner, subscriptionId, task.project_id);
-  const contextBlock = buildContextBlock(agent, subscriptionId, task.project_id);
 
   const initialPrompt = [
-    contextBlock ? `## Context Files\n${contextBlock}` : '',
     `## Your Assigned Task`,
     `ID: ${task.id}`,
     `Title: ${task.title}`,
@@ -1285,6 +1366,7 @@ async function runImplementInWorktree(task, agent, runner) {
     `Acceptance Criteria: ${task.acceptance_criteria || '(none specified)'}`,
     `PM Brief: ${task.pm_review_comment || '(none — check task description)'}`,
     `Priority: ${task.priority} | Complexity: ${task.complexity}`,
+    taskHistory(db, task.id),
     ``,
     resumed ? 'An earlier run on this task was interrupted. Its work is still in the folder: check it with `git status` and `git log`, then continue from there.\n' : '',
     loadRunnerPrompt('implement-in-worktree', workflowVarsFor(repo, task)),
@@ -1649,18 +1731,42 @@ function sendToHumanAction(db, task, agent, runner, reason) {
 }
 
 async function runTestWithRetry(task, agent, runner) {
-  const db = getDb();
-  const taskId = task.id;
-
   // Same move as the Coder: test the BOARD's project, not AutoKan. This handler
   // used to run npm test in AutoKan's own root, which meant it exercised the
   // platform rather than the code the Coder had just written.
   const linkCheck = requireLinkedClientPath(task, agent, runner);
   if (!linkCheck.ok) return;
-  const { subscriptionId, clientPath } = linkCheck;
-  const workDir = path.join(PROJECT_ROOT, clientPath);
+  const repoPath = path.join(PROJECT_ROOT, linkCheck.clientPath);
+  const checkout = await checkoutForTesting(task, repoPath);
+  if (!checkout) return runTests(task, agent, runner, linkCheck.subscriptionId, repoPath);
+
+  const db = getDb();
+  const note = (message) => db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, message) VALUES (?, ?, ?, ?, ?)`)
+    .run(uuidv4(), task.id, agent.id, 'note', message);
+  const newTests = [];
+  try {
+    note("Testing the code from this task's own branch.");
+    const install = await installDependencies(checkout.dir);
+    if (!install.success) {
+      console.error('[AgentRunner] npm install failed:', install.output);
+      throw new Error("the project's packages could not be installed, so no tests were run. Run npm install in the project to see why.");
+    }
+    await runTests(task, agent, runner, linkCheck.subscriptionId, checkout.dir, newTests);
+  } finally {
+    try {
+      saveNewTests(task, checkout, newTests);
+    } catch (err) {
+      console.error(`[AgentRunner][${runner.id}][${task.id}] could not save new tests:`, err.message);
+      note("The tests the agent wrote could not be saved on the task's branch.");
+    }
+    removeTestCheckout(checkout.dir, repoPath);
+  }
+}
+
+async function runTests(task, agent, runner, subscriptionId, workDir, newTests = []) {
+  const db = getDb();
+  const taskId = task.id;
   const systemPrompt = buildSystemPrompt(agent, runner, subscriptionId, task.project_id);
-  const contextBlock = buildContextBlock(agent, subscriptionId, task.project_id);
 
   const metadata = JSON.parse(task.metadata || '{}');
   const retryCount = metadata.test_retry_count || 0;
@@ -1672,7 +1778,6 @@ async function runTestWithRetry(task, agent, runner) {
   const resultPrefix = scriptsDecide ? `${prepared.result} ` : '';
 
   const initialPrompt = [
-    contextBlock ? `## Context Files\n${contextBlock}` : '',
     `## Your Assigned Task`,
     `ID: ${task.id}`,
     `Title: ${task.title}`,
@@ -1680,6 +1785,7 @@ async function runTestWithRetry(task, agent, runner) {
     `Acceptance Criteria: ${task.acceptance_criteria || '(none specified)'}`,
     `PM Brief: ${task.pm_review_comment || '(none)'}`,
     `Priority: ${task.priority} | Complexity: ${task.complexity}`,
+    taskHistory(db, task.id),
     retryCount > 0 ? `\n⚠️ This is retry #${retryCount} — the previous test run failed.` : '',
     ``,
     scriptsDecide ? `## Test result\n${prepared.result}\n` : '',
@@ -1754,6 +1860,7 @@ async function runTestWithRetry(task, agent, runner) {
 
       } else if (block.name === 'write_file') {
         result = writeFileSafe(block.input.path, block.input.content, runner.capability, workDir, { subscriptionId, projectId: task.project_id });
+        if (!result.error) newTests.push(block.input.path);
 
       } else if (block.name === 'task_log') {
         const { progress, message } = block.input;
@@ -1987,7 +2094,7 @@ const PRODUCING_TOOLS = [
   },
   {
     name: 'request_human',
-    description: 'Flag the task as blocked and move it to Human Action. Use when required information is missing or contradictory.',
+    description: 'Flag the task as blocked and move it to Human Action. Use when the document cannot be written at all.',
     input_schema: {
       type: 'object',
       properties: {
@@ -2017,10 +2124,11 @@ async function runProduceDocument(task, agent, runner) {
   const { subscriptionId, clientPath } = linkCheck;
 
   const systemPrompt = buildSystemPrompt(agent, runner, subscriptionId, task.project_id);
-  const contextBlock = buildContextBlock(agent, subscriptionId, task.project_id);
+
+  const feedback = JSON.parse(task.metadata || '{}').verify_feedback;
+  const rejected = feedback?.path && canReadForBoard(feedback.path, clientPath) ? readFileFromDir(feedback.path, PROJECT_ROOT) : '';
 
   const initialPrompt = [
-    contextBlock ? `## Context Files\n${contextBlock}` : '',
     `## Your Assigned Task`,
     `ID: ${task.id}`,
     `Title: ${task.title}`,
@@ -2028,7 +2136,15 @@ async function runProduceDocument(task, agent, runner) {
     `Acceptance Criteria: ${task.acceptance_criteria || '(none specified)'}`,
     `PM Brief: ${task.pm_review_comment || '(none)'}`,
     `Priority: ${task.priority} | Complexity: ${task.complexity}`,
+    taskHistory(db, task.id),
     ``,
+    feedback ? [
+      '## The last version was not approved',
+      feedback.summary,
+      ...feedback.failed.map(item => `- Not met: ${item}`),
+      rejected ? `\n### ${feedback.path}\n${clipToolResult(rejected, DOCUMENT_MAX_CHARS)}\n` : '',
+      'Write a new version that fixes this and keeps the rest.\n',
+    ].filter(Boolean).join('\n') : '',
     loadRunnerPrompt('produce-document', { taskId: task.id, taskTitle: task.title, clientPath, currentTimestamp: currentTimestampForFilename() }),
   ].filter(Boolean).join('\n');
 
@@ -2095,12 +2211,12 @@ async function runProduceDocument(task, agent, runner) {
       let result;
 
       if (block.name === 'list_files') {
-        const files = listFilesInDir(block.input.path, PROJECT_ROOT);
-        result = files ? { success: true, files } : { error: 'Folder not found' };
+        const files = canReadForBoard(block.input.path, clientPath, subscriptionId, task.project_id) && listFilesInDir(block.input.path, PROJECT_ROOT);
+        result = files ? { success: true, files } : { error: `Folder not found. You can only read inside ${clientPath}/.` };
 
       } else if (block.name === 'read_file') {
-        const content = readFileFromDir(block.input.path, PROJECT_ROOT);
-        result = content ? { success: true, content } : { error: 'File not found' };
+        const content = canReadForBoard(block.input.path, clientPath, subscriptionId, task.project_id) && readFileFromDir(block.input.path, PROJECT_ROOT);
+        result = content ? { success: true, content } : { error: `File not found. You can only read inside ${clientPath}/.` };
 
       } else if (block.name === 'write_file') {
         result = writeFileSafe(block.input.path, block.input.content, runner.capability, PROJECT_ROOT, { subscriptionId, projectId: task.project_id, clientPath });
@@ -2120,7 +2236,7 @@ async function runProduceDocument(task, agent, runner) {
         const { path: docPath, summary } = block.input;
         const currentMeta = JSON.parse(db.prepare('SELECT metadata FROM tasks WHERE id = ?').get(taskId)?.metadata || '{}');
         db.prepare('UPDATE tasks SET progress = 100, column_id = ?, requires_human_action = 1, human_action_reason = ?, metadata = ? WHERE id = ?')
-          .run('col_humanaction', 'Document ready for review', JSON.stringify({ ...currentMeta, produced_document_path: docPath }), taskId);
+          .run('col_humanaction', 'Document ready for review', JSON.stringify({ ...currentMeta, produced_document_path: docPath, verify_feedback: undefined }), taskId);
         db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, message) VALUES (?, ?, ?, ?, ?)`)
           .run(uuidv4(), taskId, agent.id, 'document_produced', summary);
         db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, from_column, to_column, message) VALUES (?, ?, ?, ?, ?, ?, ?)`)
@@ -2151,7 +2267,7 @@ async function runProduceDocument(task, agent, runner) {
       toolResults.push({
         type: 'tool_result',
         tool_use_id: block.id,
-        content: clipToolResult(JSON.stringify(result))
+        content: clipToolResult(JSON.stringify(result), DOCUMENT_MAX_CHARS)
       });
     }
 
@@ -2167,17 +2283,13 @@ async function runProduceDocument(task, agent, runner) {
 // ---------------------------------------------------------------------------
 // Handler: verify_document
 // Read-only verification loop, same retry/escalation shape as test_with_retry.
-// Discovers the board's document-standard file(s) by listing the board's
-// instructions folder rather than assuming a fixed filename — the guide is
-// named differently per board (doc-guide.md, sop-guide.md, ...), and its
-// front matter scopes it to perm_producing, so it isn't auto-loaded into this
-// agent's context the way client.md/project.md are.
+// The board's document standard comes with its context files.
 // ---------------------------------------------------------------------------
 
 const VERIFYING_TOOLS = [
   {
     name: 'list_files',
-    description: 'List the files in a folder — use to find the produced document or explore the board instructions folder before reading.',
+    description: 'List the files in a folder — use to find the produced document.',
     input_schema: {
       type: 'object',
       properties: {
@@ -2211,7 +2323,7 @@ const VERIFYING_TOOLS = [
   },
   {
     name: 'task_complete',
-    description: 'Call this when verification is done. If passed=true the task moves to Human Action for sign-off. If passed=false it moves back to In Progress for revision (or stays in Human Action if max retries reached).',
+    description: 'Call this when verification is done. If passed=true the task is done. If passed=false it goes back for revision once, then to a person.',
     input_schema: {
       type: 'object',
       properties: {
@@ -2265,7 +2377,9 @@ async function runVerifyDocument(task, agent, runner) {
   // since that requires real judgment.
   const docsDir = path.join(PROJECT_ROOT, clientPath, 'docs');
   const docsDirHasFiles = fs.existsSync(docsDir) && fs.readdirSync(docsDir).some(f => !f.startsWith('.'));
-  if (!docsDirHasFiles) {
+  const producedPath = JSON.parse(task.metadata || '{}').produced_document_path;
+  const produced = producedPath && canReadForBoard(producedPath, clientPath) ? readFileFromDir(producedPath, PROJECT_ROOT) : '';
+  if (!produced && !docsDirHasFiles) {
     const reason = 'No document found to verify — nothing has been produced for this task yet.';
     db.prepare('UPDATE tasks SET progress = 100, column_id = ?, requires_human_action = 1, human_action_reason = ? WHERE id = ?')
       .run('col_humanaction', reason, taskId);
@@ -2280,17 +2394,15 @@ async function runVerifyDocument(task, agent, runner) {
   }
 
   const systemPrompt = buildSystemPrompt(agent, runner, subscriptionId, task.project_id);
-  const contextBlock = buildContextBlock(agent, subscriptionId, task.project_id);
 
   const metadata = JSON.parse(task.metadata || '{}');
   const retryCount = metadata.verify_retry_count || 0;
 
-  const boardInstructionsPath = subscriptionId
-    ? (task.project_id ? `instructions/${subscriptionId}/${task.project_id}/` : `instructions/${subscriptionId}/`)
-    : '';
+  const findDocument = produced
+    ? 'The document is above.'
+    : `Find the document. If the task names a specific one, only that exact document counts. Otherwise look in \`${clientPath}/docs/\`, unless the task or your instructions name another place, and pick the one that matches the task. If you had to choose between several, say so in the summary. If none matches, call \`request_human\`.`;
 
   const initialPrompt = [
-    contextBlock ? `## Context Files\n${contextBlock}` : '',
     `## Your Assigned Task`,
     `ID: ${task.id}`,
     `Title: ${task.title}`,
@@ -2298,9 +2410,11 @@ async function runVerifyDocument(task, agent, runner) {
     `Acceptance Criteria: ${task.acceptance_criteria || '(none specified)'}`,
     `PM Brief: ${task.pm_review_comment || '(none)'}`,
     `Priority: ${task.priority} | Complexity: ${task.complexity}`,
+    taskHistory(db, task.id),
     retryCount > 0 ? `\n⚠️ This is retry #${retryCount} — the previous verification failed.` : '',
     ``,
-    loadRunnerPrompt('verify-document', { taskId: task.id, taskTitle: task.title, boardInstructionsPath, clientPath }),
+    produced ? `## Document: ${producedPath}\n${clipToolResult(produced, DOCUMENT_MAX_CHARS)}\n` : '',
+    loadRunnerPrompt('verify-document', { findDocument }),
   ].filter(Boolean).join('\n');
 
   const messages = [{ role: 'user', content: initialPrompt }];
@@ -2361,12 +2475,12 @@ async function runVerifyDocument(task, agent, runner) {
       let result;
 
       if (block.name === 'list_files') {
-        const files = listFilesInDir(block.input.path, PROJECT_ROOT);
-        result = files ? { success: true, files } : { error: 'Folder not found' };
+        const files = canReadForBoard(block.input.path, clientPath, subscriptionId, task.project_id) && listFilesInDir(block.input.path, PROJECT_ROOT);
+        result = files ? { success: true, files } : { error: `Folder not found. You can only read inside ${clientPath}/.` };
 
       } else if (block.name === 'read_file') {
-        const content = readFileFromDir(block.input.path, PROJECT_ROOT);
-        result = content ? { success: true, content } : { error: 'File not found' };
+        const content = canReadForBoard(block.input.path, clientPath, subscriptionId, task.project_id) && readFileFromDir(block.input.path, PROJECT_ROOT);
+        result = content ? { success: true, content } : { error: `File not found. You can only read inside ${clientPath}/.` };
 
       } else if (block.name === 'task_log') {
         const { progress, message } = block.input;
@@ -2380,7 +2494,8 @@ async function runVerifyDocument(task, agent, runner) {
         result = { success: true };
 
       } else if (block.name === 'task_complete') {
-        const { matched_path, passed, summary, checks = [] } = block.input;
+        const { passed, summary, checks = [] } = block.input;
+        const matched_path = produced ? producedPath : block.input.matched_path;
         // task_complete firing at all means this verification PASS is fully analyzed —
         // true regardless of the verdict, so progress reaches 100 whether it passed,
         // is going back for a retry, or hit max retries. It's the task's column/status
@@ -2388,13 +2503,14 @@ async function runVerifyDocument(task, agent, runner) {
         const cleanChecks = (Array.isArray(checks) ? checks : [])
           .filter(c => c && typeof c.item === 'string' && c.item.trim())
           .map(c => ({ item: c.item.trim(), passed: !!c.passed }));
+        const verify_feedback = passed ? undefined : { path: matched_path, summary, failed: cleanChecks.filter(c => !c.passed).map(c => c.item) };
         if (passed) {
           // A pass means the automated pipeline is confident — complete the task
           // outright rather than routing to a human. Human involvement is reserved
           // for when the pipeline genuinely can't resolve something on its own
           // (max retries exhausted below, or request_human's "couldn't find
           // anything to check" case) — not for rubber-stamping a clean pass.
-          const newMeta = JSON.stringify({ ...metadata, verified_document_path: matched_path, verify_checks: cleanChecks });
+          const newMeta = JSON.stringify({ ...metadata, verified_document_path: matched_path, verify_checks: cleanChecks, verify_feedback });
           db.prepare('UPDATE tasks SET progress = 100, column_id = ?, metadata = ? WHERE id = ?').run('col_done', newMeta, taskId);
           db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, message) VALUES (?, ?, ?, ?, ?)`)
             .run(uuidv4(), taskId, agent.id, 'verification_passed', summary);
@@ -2405,7 +2521,7 @@ async function runVerifyDocument(task, agent, runner) {
           const newRetryCount = retryCount + 1;
           if (newRetryCount > MAX_RETRIES) {
             const maxRetryReason = `Verification failed after ${newRetryCount} attempts: ${summary}`;
-            const newMeta = JSON.stringify({ ...metadata, verified_document_path: matched_path, verify_checks: cleanChecks });
+            const newMeta = JSON.stringify({ ...metadata, verified_document_path: matched_path, verify_checks: cleanChecks, verify_feedback });
             db.prepare('UPDATE tasks SET progress = 100, column_id = ?, requires_human_action = 1, human_action_reason = ?, metadata = ? WHERE id = ?')
               .run('col_humanaction', maxRetryReason, newMeta, taskId);
             db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, from_column, to_column, message) VALUES (?, ?, ?, ?, ?, ?, ?)`)
@@ -2413,7 +2529,7 @@ async function runVerifyDocument(task, agent, runner) {
             console.log(`[AgentRunner][${runner.id}][${taskId}] max retries → Human Action`);
             notifyHumanActionMembers(db, taskId, maxRetryReason).catch(() => {});
           } else {
-            const newMeta = JSON.stringify({ ...metadata, verify_retry_count: newRetryCount, verified_document_path: matched_path, verify_checks: cleanChecks });
+            const newMeta = JSON.stringify({ ...metadata, verify_retry_count: newRetryCount, verified_document_path: matched_path, verify_checks: cleanChecks, verify_feedback });
             // Hand back to whoever produces the document — leaving it assigned to
             // the verifier (who just failed it) meant nothing could ever pick this
             // back up automatically; it showed as "Unassigned" in the UI since the
@@ -2453,7 +2569,7 @@ async function runVerifyDocument(task, agent, runner) {
       toolResults.push({
         type: 'tool_result',
         tool_use_id: block.id,
-        content: clipToolResult(JSON.stringify(result))
+        content: clipToolResult(JSON.stringify(result), DOCUMENT_MAX_CHARS)
       });
     }
 

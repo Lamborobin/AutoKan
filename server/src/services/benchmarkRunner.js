@@ -111,6 +111,7 @@ function snapshotContextVersion(subscriptionId, projectId) {
     files.push({ path: label, hash: hashContent(fs.readFileSync(absPath, 'utf8')) });
   };
 
+  add('APP-AGENT.md', path.join(PROJECT_ROOT, 'APP-AGENT.md'));
   add('docs/rules.md', path.join(PROJECT_ROOT, 'docs', 'rules.md'));
 
   if (subscriptionId) {

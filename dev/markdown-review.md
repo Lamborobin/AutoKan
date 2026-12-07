@@ -15,5 +15,9 @@ Check each part:
 4. **Right place** — does it belong in this file, for this reader? Nothing about one client, sector or board outside that board.
 5. **Said once** — does the code or another file already say it, or contradict it?
 6. **Fewest tokens** — is this the least text that still gives the right behaviour? App files matter most. Remove before rewording, and keep the user's wording.
+7. **Follows the method** — the given steps stay, and everything else adds to them. Nothing overrides.
+8. **Matches the tools** — can the reader do what the text asks, with the tools and files it actually gets?
+
+Change a text that works only if it contradicts something, fails a test or a real run, or the user wants something else. "Could be written better" is not a reason. After changing app files, compare old and new in the benchmark, once the user agrees to the cost.
 
 Report per file: fine as it is, or what to remove, move, correct or add, with the exact text. Don't suggest changes just to have some.

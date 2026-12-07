@@ -16,6 +16,8 @@ An agent's behavior is built from these layers, most general first. Layers 1–2
 
 **Content for one role** goes in a board file with `capabilities:` in its front matter. Workspace files reach every agent.
 
+**What the model is sent:** the system prompt holds everything that is the same for every task: the app-agent entry file, then layers 3–7 in order. The message holds the run: the task, its comments and earlier stops, any results, and the steps from layer 2.
+
 ### Free text extends the flow
 
 - The steps in code are given and keep their order. Text in layers 3–7 can add something before, inside, between or after them, but never remove or reorder them.
@@ -33,8 +35,8 @@ Human Action is the one column for everything that needs a person: a blocker, a 
 1. **Planning** starts when the Planner is assigned. A human signs off before work can begin.
 2. **Every other agent waits for an explicit Start**, where a human picks the agent and what it may do.
 3. **Code** must build before the Coder can finish; a failed build goes back to the same run. It then goes to Human Action for PR review, then to Testing once approved or merged. With auto-complete it is merged and goes straight to Testing.
-4. **Code tests** always end in Human Action, pass or fail.
-5. **Documents** go to Human Action for sign-off. Verification passes them to Done; a failure goes back to the producer once, then to Human Action.
+4. **Code tests** run in a temporary checkout of the task's own branch, or in the linked folder if there is none. They always end in Human Action, pass or fail.
+5. **Documents** go to Human Action for sign-off. Verification passes them to Done; a failure goes back to the producer once, with the remarks, then to Human Action.
 
 The git flow adapts to the linked folder: direct edits without git, a commit on a branch without a remote, otherwise a PR. The agent is only told to do what the folder supports.
 

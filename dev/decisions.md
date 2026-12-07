@@ -22,6 +22,4 @@ Why things are the way they are. Information only, no rules. An entry is removed
 
 **2026-08-19 — Text an agent reads never decides whether an effect happens.** Enabling effects through acceptance criteria was rejected; they are enabled by a structured list, one effect at a time, so allowing one never unlocks another.
 
-**2026-08-14 — The document verifier finds the board's standard by listing files.** Boards name that file differently, so a fixed name would break some of them.
-
 **2026-08-14 — Board context may choose where documents are saved, within what the code allows.** The write limit is enforced in code, so text can never move a file outside it.

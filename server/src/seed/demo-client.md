@@ -1,61 +1,25 @@
-# Client Context — Velour
+# Client: Velour
 
-**Sector:** Fashion E-Commerce
-**Type of work on this board:** Software development — building and maintaining the Velour online store
+Velour sells premium clothing and accessories online: everyday basics, seasonal collections, occasion wear, bags, jewellery and more. The brand is accessible luxury, with quality materials, clean design and a mid-to-high price point. A founder and two developers build their own store, to have full control over the customer experience and data.
 
-This file describes the client, their brand, and what they care about. Agents should use this when planning tasks to ensure work aligns with business goals and customer expectations. The vocabulary on this board is website, product pages, checkout, orders, customers — not spreadsheets, documents, or physical sites.
+This board builds and maintains that online store.
 
-## About the Client
+## Priorities, in order
 
-**Velour** is a modern fashion e-commerce brand selling premium clothing and accessories. The range covers:
-- **Clothing**: Everyday basics, seasonal collections, occasion wear (women's, men's, unisex)
-- **Accessories**: Bags, belts, jewellery, scarves, hats, sunglasses
-- **Brand positioning**: Accessible luxury — quality materials, clean design, mid-to-high price point
+1. **Conversion** — easy to browse, discover and buy, with as few checkout steps as possible
+2. **Performance** — slow pages mean lost sales
+3. **Mobile first** — most visits are on a phone, though many purchases are finished on desktop
+4. **Inventory accuracy** — stock is shown in real time; overselling is a critical failure
+5. **Brand feel** — clean, minimal and slightly editorial, never cluttered
 
-The client is a small in-house team (founder + 2 developers) building their own platform rather than using Shopify or similar, because they want full control over the customer experience and data.
+Search, filters and recommendations that help, self-service returns and product pages that search engines find also matter.
 
-## Client Priorities (in order)
+## Customers
 
-1. **Conversion** — every feature should make it easier to browse, discover, and buy
-2. **Performance** — fast page loads, snappy UI; slow = lost sales
-3. **Mobile-first** — majority of their traffic is on mobile
-4. **Inventory accuracy** — stock levels must be real-time; overselling is a critical failure
-5. **Brand feel** — clean, minimal, slightly editorial; nothing cluttered or cheap-looking
+Women 25–45 who are fashion-conscious and value quality over quantity. They often buy online, expect a smooth checkout and easy returns, and respond to lookbooks and styling tips.
 
-## Target Customers
+## Way of working
 
-- Women 25–45, fashion-conscious, values quality over quantity
-- Buys online regularly; expects smooth checkout, easy returns
-- Browses on phone, often completes purchase on desktop
-- Responds to editorial content (lookbooks, styling tips) alongside product listings
-
-## Communication Style
-
-- Concise and direct — the team moves fast
-- Flag trade-offs when they exist (e.g. performance vs. feature richness)
-- Design decisions should reference the brand feel: clean, minimal, editorial
-- Business impact first, then technical detail
-
-## What the Client Considers Done
-
-A feature is "done" when:
-- It works correctly on mobile and desktop
-- It doesn't break the checkout flow or inventory sync
-- It looks on-brand (no placeholder styles shipped to production)
-- It has been reviewed and approved by the human
-
-## Things the Client Cares About
-
-- Real-time stock sync — no stale cache showing items as in-stock when they aren't
-- Smooth checkout — as few steps as possible; guest checkout supported
-- Product discovery — search, filters, and recommendations that actually help
-- Returns and order management — customers need self-service returns
-- SEO — product pages need proper meta, schema markup, clean URLs
-
-## Things to Avoid
-
-- Over-building before validation — ship small, iterate fast
-- Checkout friction — don't add steps or required fields unnecessarily
-- Cluttered UI — the brand aesthetic is minimal; resist feature creep in the interface
-- Silent stock errors — always log and surface inventory discrepancies
-- Generic copy or placeholder content left in production
+- Ship small and improve; don't over-build.
+- Be concise and direct, with business impact first. Point out trade-offs.
+- Done means that it works on mobile and desktop, checkout and stock still work, and nothing looks off-brand or has placeholder content.

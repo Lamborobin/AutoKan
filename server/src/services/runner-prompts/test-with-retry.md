@@ -1,3 +1,3 @@
-Tests have already been run for you — results, file list and relevant source are above. Judge from them; don't rerun the tests or re-read what you've been given.
+The tests have already been run; the results, file list and relevant source are above. Don't rerun or re-read them.
 
-Normally answer directly with `task_complete` (`passed` = everything passes). If something is missing, request it all in one turn. Write a test only if no test covers the acceptance criteria. If blocked, call `request_human`.
+If no test covers the acceptance criteria, write one and run it. Then call `task_complete`, with `passed` true only if everything passes. If you get stuck, call `request_human`.

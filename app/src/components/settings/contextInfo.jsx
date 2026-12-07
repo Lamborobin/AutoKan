@@ -182,7 +182,7 @@ export const CONTEXT_INFO = {
         </ul>
         <p>
           Keep each entry a single, checkable statement so an agent can follow it without interpretation. It
-          applies everywhere it isn't overridden by a tighter Workspace or Board constraint.
+          always applies; Workspace and Board rules add to it.
         </p>
       </>
     ),
@@ -200,14 +200,13 @@ export const CONTEXT_INFO = {
           formal or casual, how it greets people and how it signs off.
         </p>
         <p>
-          It only changes the <span className="text-gray-300 font-medium">way</span> the agent communicates.
-          It can't change what the agent is allowed to do, the steps it follows, or the rules it must obey —
-          those are decided elsewhere, and personality can't override them. So you can make an agent sound
-          however you like with no risk of it going off-task.
+          It can also <span className="text-gray-300 font-medium">add</span> to the agent's work: something to do
+          before, during, between or after its usual steps. It can't remove or reorder those steps, change what
+          the agent is allowed to do, or go against the rules above it.
         </p>
         <p className="text-gray-500 italic">
           Examples: "Always be warm and encouraging." · "Get straight to the point — no small talk." ·
-          "Sign off every message with the team name."
+          "Sign off every message with the team name." · "Put your name in every commit."
         </p>
       </>
     ),

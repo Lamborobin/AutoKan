@@ -1,5 +1,5 @@
 {
-  "description": "Capability + runner registry. CAPABILITIES are skills an agent can have (one per agent). RUNNERS map (capability, column) → an executable flow. Adding a new runner = add an entry here + (optionally) create the personality_file + (if no existing handler fits) implement a handler in server/src/services/agentRunner.js. The personality_file is ADDITIVE context — if missing, the runner still works via a baked-in baseline. context_docs is the static map of which docs/ files get bundled into an agent's starting context for that capability (every app agent gets docs/rules.md today; AutoKan-internal dev docs map to no capability on purpose). max_run_cost_usd is a hard per-run API cost cap — when reached, the run stops and goes to Human Action. Changes apply on next server restart for runners, or on `npm run db:reset` for capabilities.",
+  "description": "Capability + runner registry. CAPABILITIES are skills an agent can have (one per agent). RUNNERS map (capability, column) → an executable flow. Adding a new runner = add an entry here + (optionally) create the personality_file + (if no existing handler fits) implement a handler in server/src/services/agentRunner.js. The personality_file is ADDITIVE context — if missing, the runner still works from the other layers. context_docs is the static map of which docs/ files get bundled into an agent's starting context for that capability (every app agent gets docs/rules.md today; AutoKan-internal dev docs map to no capability on purpose). max_run_cost_usd is a hard per-run API cost cap — when reached, the run stops and goes to Human Action. Changes apply on next server restart for runners, or on `npm run db:reset` for capabilities.",
 
   "capabilities": [
     {
@@ -259,7 +259,7 @@
       "use_worktree": false,
       "max_iterations": 30,
       "max_retries": 1,
-      "on_pass": { "column": "col_humanaction", "message": "Document verified — ready for human sign-off" },
+      "on_pass": { "column": "col_done", "message": "Document verified — task complete" },
       "on_fail_retry": { "column": "col_inprogress", "message": "Verification failed — sent back to In Progress" },
       "on_fail_max_retries": { "column": "col_humanaction", "message": "Verification failed after max retries", "require_human_action": true },
       "on_block": { "column": "col_humanaction", "require_human_action": true },
