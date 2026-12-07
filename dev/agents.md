@@ -28,11 +28,11 @@ An agent's behavior is built from these layers, most general first. Layers 1–2
 Backlog → In Progress → Testing → Human Action → Done
 ```
 
-Human Action is the one column for everything that needs a person: a blocker, a sign-off or a failure.
+Human Action is the one column for everything that needs a person: a blocker, a sign-off or a failure. Agents solve problems in their own work, such as a build error, and stop only when they can't get further. An error the agent can't fix, such as a quota, a rejected key or a service that is down, always goes to Human Action; `dispatch()` handles it for every agent, so a handler just throws.
 
 1. **Planning** starts when the Planner is assigned. A human signs off before work can begin.
 2. **Every other agent waits for an explicit Start**, where a human picks the agent and what it may do.
-3. **Code** goes to Human Action for PR review, then to Testing once approved or merged. With auto-complete it is merged and goes straight to Testing.
+3. **Code** must build before the Coder can finish; a failed build goes back to the same run. It then goes to Human Action for PR review, then to Testing once approved or merged. With auto-complete it is merged and goes straight to Testing.
 4. **Code tests** always end in Human Action, pass or fail.
 5. **Documents** go to Human Action for sign-off. Verification passes them to Done; a failure goes back to the producer once, then to Human Action.
 
@@ -40,7 +40,7 @@ The git flow adapts to the linked folder: direct edits without git, a commit on 
 
 ## Cost
 
-- **Script first.** Whatever a script can settle is settled by a script; the model is called only when something needs interpreting or creating. Every run leaves a result, written by code.
+- **Script first.** Whatever a script can settle is settled by a script. Every run still makes at least one model call, so the free text always counts. The result from the scripts is kept even if that call fails.
 - **As few model calls as possible**, always through `createMessage()`, which enforces the cost cap.
 
 ## Adding a New Agent Tool

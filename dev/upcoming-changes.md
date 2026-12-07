@@ -7,9 +7,9 @@ Features that are planned or partially designed but not yet implemented. Read th
 ## Not Yet Built
 
 - **File reading utility** — shared helper that detects file type and returns clean text/structure. Read-only, writes nothing. Formats: PDF (Claude native), Word/docx (`mammoth`), Excel/csv (`sheetjs`), PowerPoint/pptx (ZIP+XML), plain text, JSON, XML, YAML, SQL, DXF (AutoCAD text), IFC (construction BIM, STEP text), XBRL (financial XML), EDI (logistics text), HL7 v2, FHIR (JSON/XML), SCORM (ZIP+XML), Sketch/XD (ZIP+JSON), PSD layer metadata (`psd` library, MIT), Premiere/DaVinci project files (XML/JSON in ZIP), Unity/Unreal project files (YAML/JSON).
-- **A turn at every step** — when code reaches a given step (start, PR created, tests done) and the instructions name an action hook, the agent gets a short turn with the result so far. Without a hook, no model call.
+- **A last turn with the result** — the Coder's run ends before it sees the PR the server creates, so an instruction like "send the link when the PR is created" can't be followed. Not decided yet.
 - **Check hook names on save** — warn when a hook name in an instruction doesn't exist, and suggest names while typing.
-- **Per-install allow-list for action hooks** — a capability's action surface is now declared (`actions` in `runners.json`, plus every registered hook implicitly) and each task carries the subset enabled for its run, so the per-capability half is built. What remains is per-*install* policy: an operator being able to block a capability from an action across every board at once, rather than task by task. Revisit when a deployment actually needs to differ from the registry defaults.
+- **Scoping action hooks** — settings for who may use which hook, for example per agent or board. Every layer can still ask for any hook in text. How is not designed yet.
 
 - **Additional sectors — rollout priority.** Each needs an allow-list, seeded starter context, and a documented validation approach. Discuss and design before building.
   1. `legal` — contract review, clause verification, filing compliance, matter tracking. Formats: PDF, Word. High value — clear validation rules, approval chains already match the flow.

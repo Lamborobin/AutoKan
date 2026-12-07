@@ -164,7 +164,7 @@ export default function TaskDetail() {
         const fresh = await tasksApi.get(selectedTask.id);
         if (cancelled) return;
         // PM is done processing when it has asked a question or approved the task
-        const pmFinished = !!fresh.pm_pending_question || fresh.pm_approval_status === PM_STATUS.APPROVED;
+        const pmFinished = !!fresh.pm_pending_question || fresh.pm_approval_status === PM_STATUS.APPROVED || fresh.requires_human_action === 1;
         if (pmFinished) {
           setTask(fresh);
           useStore.getState().upsertTasks([fresh]);

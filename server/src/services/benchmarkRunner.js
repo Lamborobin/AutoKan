@@ -167,7 +167,7 @@ function readProducedFile(relPath) {
 //    prose, so this can (and should) include more context than checkText needs.
 const CAPABILITY_PROBES = {
   [PLANNING_CAPABILITY]: {
-    settledActions: ['pm_question', 'pm_reviewed'],
+    settledActions: ['pm_question', 'pm_reviewed', 'human_action_requested'],
     outcomeSignals: [
       { tool: 'approve_task', test: (task) => task.pm_approval_status === 'approved' },
       { tool: 'suggest_split', test: (task, metadata) => !!metadata.split_proposal },

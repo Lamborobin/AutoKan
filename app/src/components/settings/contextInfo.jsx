@@ -128,7 +128,7 @@ export const CONTEXT_INFO = {
         <p>
           One file per capability, shared by <span className="text-gray-300 font-medium">every agent of that
           capability</span> in this workspace — not a specific board. This is where you shape *how* that kind of
-          agent works: what it prioritises, how it talks, and — unlike Workspace Context — when it should use one
+          agent works: what it prioritises, how it talks, and when it should use one
           of its own tools (for example, sending a notification at a specific point in its process).
         </p>
         <p className="text-gray-500 italic">
@@ -142,7 +142,7 @@ export const CONTEXT_INFO = {
 
   workspace: {
     title: 'Workspace Context',
-    intro: 'Rules and context shared by every board in this workspace — constraints, not new actions.',
+    intro: 'Rules, context and actions shared by every board in this workspace.',
     highlight: 'workspace',
     body: (
       <>
@@ -190,13 +190,13 @@ export const CONTEXT_INFO = {
 
   agent: {
     title: 'Agent Personality',
-    intro: 'How this agent comes across — its tone and voice.',
+    intro: 'What is special about this agent — its tone, habits and own additions.',
     highlight: 'agent',
     body: (
       <>
         <p>
           This is where you give the agent its <span className="text-gray-300 font-medium">character</span> —
-          how it talks, not what it does. Like telling a new team member how to come across: warm or direct,
+          how it talks, and anything only this agent should do. Like telling a new team member how to come across: warm or direct,
           formal or casual, how it greets people and how it signs off.
         </p>
         <p>
