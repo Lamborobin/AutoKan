@@ -23,7 +23,7 @@ for (const capability of CAPABILITIES) {
     assert.ok(message.includes('TASK TEXT') && !system.includes('TASK TEXT'));
     assert.ok(!message.includes('## Comments and earlier stops'));
     assert.ok(!/\{[a-zA-Z]+\}/.test(message), 'unfilled placeholder in the steps');
-    assert.ok(!tools.includes('invoke_action_hook'));
+    assert.ok(!tools.includes('invoke_action'));
   });
 
   test(`${capability}: comments and earlier stops are sent, oldest first`, async () => {
@@ -37,7 +37,7 @@ for (const capability of CAPABILITIES) {
     const { message, tools } = await app.run(id, capability, STOP);
     assert.ok(message.includes('- Agent: Which colour?\n- Person: @Test User blue'));
     assert.ok(!message.includes('NOISE'));
-    assert.ok(tools.includes('invoke_action_hook'));
+    assert.ok(tools.includes('invoke_action'));
   });
 }
 
@@ -59,8 +59,8 @@ test('every runner has its role text', () => {
   }
 });
 
-test('the Planner gets its extra turn for a hook named in the task', async () => {
+test('the Planner gets its extra turn for an action named in the task', async () => {
   const ask = [use('ask_question', { question: 'Why?', checklist: [] })];
-  const { calls } = await app.run('task_hook', 'perm_planning', [ask, [use('invoke_action_hook', { action: 'notify_all' })]], { fields: { description: 'Run _notify_all_ when you ask.' } });
+  const { calls } = await app.run('task_action', 'perm_planning', [ask, [use('invoke_action', { action: 'notify_all' })]], { fields: { description: 'Run _notify_all_ when you ask.' } });
   assert.strictEqual(calls.length, 2);
 });

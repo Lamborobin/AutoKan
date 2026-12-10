@@ -1,16 +1,16 @@
 const Anthropic = require('@anthropic-ai/sdk');
 const { AsyncLocalStorage } = require('async_hooks');
-const { ACTION_HOOKS } = require('./actionHooks');
+const { ACTIONS } = require('./actions');
 const { costUsd } = require('./modelRegistry');
 
 const API_TIMEOUT_MS = 150000;
 
-// Which registered action hooks a run has actually been TOLD to use. Instruction
+// Which registered actions a run has actually been TOLD to use. Instruction
 // layers name them wrapped in underscores (see the registry's own convention), so
-// that is what is matched — a hook merely existing is not an instruction to use it.
-function hooksNamedIn(text) {
+// that is what is matched — an action merely existing is not an instruction to use it.
+function actionsNamedIn(text) {
   if (!text) return [];
-  return Object.keys(ACTION_HOOKS).filter(name => text.includes('_' + name + '_'));
+  return Object.keys(ACTIONS).filter(name => text.includes('_' + name + '_'));
 }
 
 // Lazy-init so dotenv has time to load before we read the key
@@ -49,7 +49,7 @@ async function createMessage(params, options) {
   // back if a later call reads it — and most runs are now a single call. Caching starts
   // from the second call, when the conversation is being re-sent.
   if (meter && meter.calls === 0) params = withoutCaching(params);
-  params = withoutUnusedHookTool(params);
+  params = withoutUnusedActionTool(params);
   const response = await getClient().messages.create(params, options);
   if (meter) {
     const u = response.usage || {};
@@ -68,13 +68,13 @@ async function createMessage(params, options) {
   return response;
 }
 
-// invoke_action_hook is the biggest tool definition and is only usable when the
+// invoke_action is the biggest tool definition and is only usable when the
 // instructions name an action (`_notify_all_`) — so it's sent only then.
-function withoutUnusedHookTool(params) {
-  if (!params.tools?.some(t => t.name === 'invoke_action_hook')) return params;
+function withoutUnusedActionTool(params) {
+  if (!params.tools?.some(t => t.name === 'invoke_action')) return params;
   const system = Array.isArray(params.system) ? params.system.map(b => b.text).join('\n') : params.system || '';
-  if (hooksNamedIn(`${system}\n${JSON.stringify(params.messages?.[0]?.content ?? '')}`).length) return params;
-  return { ...params, tools: params.tools.filter(t => t.name !== 'invoke_action_hook') };
+  if (actionsNamedIn(`${system}\n${JSON.stringify(params.messages?.[0]?.content ?? '')}`).length) return params;
+  return { ...params, tools: params.tools.filter(t => t.name !== 'invoke_action') };
 }
 
 // With thinking off, models sometimes leak fragments of their tool-call markup into a
@@ -135,4 +135,4 @@ function withHardTimeout(run, ms, label) {
   return Promise.race([run(controller.signal), timeout]).finally(() => clearTimeout(timer));
 }
 
-module.exports = { API_TIMEOUT_MS, usageStore, newUsageMeter, createMessage, withHardTimeout, stopReason, hooksNamedIn };
+module.exports = { API_TIMEOUT_MS, usageStore, newUsageMeter, createMessage, withHardTimeout, stopReason, actionsNamedIn };

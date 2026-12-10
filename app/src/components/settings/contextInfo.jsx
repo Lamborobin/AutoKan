@@ -178,7 +178,7 @@ export const CONTEXT_INFO = {
           <li><span className="text-gray-300 font-medium">Behavioural</span> — "Always reply in Spanish." · "Never reveal business secrets." · "Retry up to 3 times before escalating to a human."</li>
           <li><span className="text-gray-300 font-medium">Conditional / business logic</span> — "When a board contains sensitive information, apply the appropriate security measures and email the result to security@company.com."</li>
           <li><span className="text-gray-300 font-medium">Informational</span> — plain context the agent should know, not a directive: "Support tickets route through Zendesk, not email."</li>
-          <li><span className="text-gray-300 font-medium">Action hook</span> — if this install exposes an action (e.g. a notification), reference it here to make it fire for every capability at once; a specific capability's own behavior file can invoke the same action too, just scoped to that capability.</li>
+          <li><span className="text-gray-300 font-medium">Action</span> — if this install exposes an action (e.g. a notification), reference it here to make it fire for every capability at once; a specific capability's own behavior file can invoke the same action too, just scoped to that capability.</li>
         </ul>
         <p>
           Keep each entry a single, checkable statement so an agent can follow it without interpretation. It

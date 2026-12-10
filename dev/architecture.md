@@ -36,7 +36,7 @@ Agents work inside the board's linked folder, never in AutoKan.
 
 ## Effects
 
-Anything that leaves the system — a notification, a PR, a merge, an action hook — is an **effect** and goes through `server/src/services/effects.js`. Handlers say what kind of effect it is, never whether it happens.
+Anything that leaves the system — a notification, a PR, a merge, an action — is an **effect** and goes through `server/src/services/effects.js`. Handlers say what kind of effect it is, never whether it happens.
 
 | Layer | Question |
 |---|---|

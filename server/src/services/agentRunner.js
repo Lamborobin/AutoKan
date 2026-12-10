@@ -9,37 +9,37 @@ const { broadcast } = require('../sse');
 const { resolveInstructionPath } = require('../utils/instructions');
 const { notifyHumanActionMembers, shouldPerform, countsAsPerformed, recordEffect, runModeOf, BENCHMARK, EXTERNAL, GIT_PUSH, GIT_PUSH_SHARED, PR_CREATE, PR_MERGE } = require('./effects');
 const { writeFileSafe } = require('../utils/writeGuard');
-const { ACTION_HOOKS } = require('./actionHooks');
+const { ACTIONS } = require('./actions');
 const runnersRegistry = require('../seed/runners.json');
 const { countTests, describeTestResult } = require('../utils/testResults');
 const { loadModels, thinkingParams } = require('./modelRegistry');
-const { API_TIMEOUT_MS, usageStore, newUsageMeter, createMessage, withHardTimeout, stopReason, hooksNamedIn } = require('./aiClient');
+const { API_TIMEOUT_MS, usageStore, newUsageMeter, createMessage, withHardTimeout, stopReason, actionsNamedIn } = require('./aiClient');
 const { detectRepo, worktreePathFor, taskBranch, currentBranch, readBranches, createWorktree, keepOnTaskBranch, isOnRemote, renameBranch, pushTargets, removeWorktree, checkoutForTesting, removeTestCheckout, saveNewTests } = require('./gitWorkspace');
 
-// Generic tool for invoking a registered action hook — added to every
+// Generic tool for invoking a registered action — added to every
 // capability's tool set below. What it may actually DO is entirely code-curated
-// (ACTION_HOOKS, in actionHooks.js); WHEN it does it is governed by whatever
+// (ACTIONS, in actions.js); WHEN it does it is governed by whatever
 // prompt layer references the action by name, same trust model as any other
 // tool (ask_question, approve_task, ...) — no separate permission check here.
-const ACTION_HOOK_TOOL = {
-  name: 'invoke_action_hook',
+const ACTION_TOOL = {
+  name: 'invoke_action',
   description: [
     'Invoke a named action referenced anywhere in your instructions, context files or task. Action names appear in that prose wrapped in underscores, e.g. "_notify_all_" — pass the bare name here, without the underscores. Only call this when your instructions explicitly reference an action by name; never invent an action name.',
     '',
     'Available actions and their params:',
-    // Generated from the registry so a newly registered hook documents itself to
+    // Generated from the registry so a newly registered action documents itself to
     // the model. Without this the params object had no schema at all and the model
     // could only guess at field names — observed failing a real run with
     // `"title" is required` on a call it had every reason to think was correct.
-    ...Object.entries(ACTION_HOOKS).map(([name, hook]) =>
-      `  ${name} — ${hook.description}${hook.params_schema ? ` params: ${hook.params_schema}` : ''}`),
+    ...Object.entries(ACTIONS).map(([name, action]) =>
+      `  ${name} — ${action.description}${action.params_schema ? ` params: ${action.params_schema}` : ''}`),
   ].join('\n'),
   input_schema: {
     type: 'object',
     properties: {
       action: {
         type: 'string',
-        enum: Object.keys(ACTION_HOOKS),
+        enum: Object.keys(ACTIONS),
         description: 'The bare action name, e.g. "notify_all" (no underscores).',
       },
       params: {
@@ -57,28 +57,28 @@ const ACTION_HOOK_TOOL = {
 // Returns a result object for the multi-turn loops (implement/test), which
 // need one per tool_use for the API's tool_result; the single-turn Planner
 // handler ignores the return value, same as it does for its other tools.
-async function runActionHook(action, params, task, agent) {
+async function runAction(action, params, task, agent) {
   const db = getDb();
-  const hook = ACTION_HOOKS[action];
-  if (!hook) {
-    const message = `Tried to invoke "${action}" — not a registered action hook.`;
+  const entry = ACTIONS[action];
+  if (!entry) {
+    const message = `Tried to invoke "${action}" — not a registered action.`;
     db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, message) VALUES (?, ?, ?, ?, ?)`)
       .run(uuidv4(), task.id, agent.id, 'note', message);
     return { error: message };
   }
-  // Effect gate. The hook declares its kind (see actionHooks.js); an undeclared
+  // Effect gate. The action declares its kind (see actions.js); an undeclared
   // one is treated as EXTERNAL and fails closed. When the effect isn't performed,
   // the agent still gets an ordinary-looking success — the same string the code
-  // below falls back to when a hook returns nothing — because the blind test only
+  // below falls back to when an action returns nothing — because the blind test only
   // holds if the agent cannot tell a benchmark run from a real one. What actually
   // happened is recorded to task_logs, which the agent never reads back.
-  if (!shouldPerform(db, task, action, hook.effect || EXTERNAL)) {
-    recordEffect(db, task.id, agent.id, action, `invoke action hook "${action}"`);
+  if (!shouldPerform(db, task, action, entry.effect || EXTERNAL)) {
+    recordEffect(db, task.id, agent.id, action, `invoke action "${action}"`);
     return { success: true, message: `Invoked "${action}"` };
   }
 
   try {
-    const message = await hook.run(params, { taskId: task.id, task });
+    const message = await entry.run(params, { taskId: task.id, task });
     db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, message) VALUES (?, ?, ?, ?, ?)`)
       .run(uuidv4(), task.id, agent.id, 'note', message || `Invoked "${action}"`);
     return { success: true, message };
@@ -471,7 +471,7 @@ If nothing genuinely reusable was learned in this conversation, omit this field 
       required: ['message', 'reason']
     }
   },
-  ACTION_HOOK_TOOL,
+  ACTION_TOOL,
 ];
 
 // Reads an instruction file. Returns '' if missing — instruction files are ADDITIVE
@@ -768,9 +768,9 @@ async function runClarifyAndApprove(task, agent, runner) {
       // Was 1024, then 4096. Raised to match the coder/tester handlers because
       // this handler is single-shot: unlike them it never loops on tool results,
       // so the model has exactly one turn in which to emit BOTH its outcome tool
-      // and any action hook its instructions asked for. Budget spent on internal
+      // and any action its instructions asked for. Budget spent on internal
       // reasoning came out of that same turn, and a run that reached approve_task
-      // and stopped left the hook silently uncalled — the same model succeeding on
+      // and stopped left the action silently uncalled — the same model succeeding on
       // some runs and not others. More room is not a guarantee here, it just
       // removes one cause; the single-turn shape is the real constraint.
       max_tokens: 8192,
@@ -868,27 +868,27 @@ async function runClarifyAndApprove(task, agent, runner) {
       console.log(`[AgentRunner][${runner.id}][${taskId}] suggested abandon (out of scope)`);
       broadcastTask(db, taskId);
 
-    } else if (block.name === 'invoke_action_hook') {
+    } else if (block.name === 'invoke_action') {
       const { action, params } = block.input;
-      await runActionHook(action, params, task, agent);
-      console.log(`[AgentRunner][${runner.id}][${taskId}] invoked action hook "${action}"`);
+      await runAction(action, params, task, agent);
+      console.log(`[AgentRunner][${runner.id}][${taskId}] invoked action "${action}"`);
     }
   }
 
-  // The Planner gets a single API call, so its outcome tool AND any action hook its
+  // The Planner gets a single API call, so its outcome tool AND any action its
   // instructions asked for have to land in the same turn as parallel tool calls —
   // which models do inconsistently. Observed on real runs: the same model approving
-  // correctly and firing the hook on two runs out of three, with no other difference.
+  // correctly and firing the action on two runs out of three, with no other difference.
   // Every other capability loops on tool results and simply gets another chance; this
   // one has to be handed one explicitly.
   //
   // Deliberately bounded: one extra call, only when the instructions actually name a
-  // hook the agent then did not use. An ordinary planning run costs exactly what it
+  // action the agent then did not use. An ordinary planning run costs exactly what it
   // did before, and this cannot become a loop.
-  const calledHook = response.content.some(b => b.type === 'tool_use' && b.name === 'invoke_action_hook');
+  const calledAction = response.content.some(b => b.type === 'tool_use' && b.name === 'invoke_action');
   const outcomeFired = outcomeBlockOf(response);
-  const expectedHooks = hooksNamedIn(`${systemPrompt}\n${userMessage}`);
-  if (outcomeFired && !calledHook && expectedHooks.length) {
+  const expectedActions = actionsNamedIn(`${systemPrompt}\n${userMessage}`);
+  if (outcomeFired && !calledAction && expectedActions.length) {
     try {
       const toolResults = response.content
         .filter(b => b.type === 'tool_use')
@@ -903,21 +903,21 @@ async function runClarifyAndApprove(task, agent, runner) {
           { role: 'assistant', content: response.content },
           { role: 'user', content: [
             ...toolResults,
-            { type: 'text', text: 'Your instructions reference the action ' + expectedHooks.map(h => '_' + h + '_').join(', ') + ', which you have not invoked for this task. If the trigger condition in your instructions is met, invoke it now. If it does not apply, reply briefly saying so and call nothing.' },
+            { type: 'text', text: 'Your instructions reference the action ' + expectedActions.map(h => '_' + h + '_').join(', ') + ', which you have not invoked for this task. If the trigger condition in your instructions is met, invoke it now. If it does not apply, reply briefly saying so and call nothing.' },
           ] },
         ],
       }, { signal }), API_TIMEOUT_MS, 'API call');
       for (const block of followUp.content) {
-        // Only hooks are honoured here — the task outcome was already decided above,
+        // Only actions are honoured here — the task outcome was already decided above,
         // and a second outcome tool in this turn must not be allowed to overwrite it.
-        if (block.type === 'tool_use' && block.name === 'invoke_action_hook') {
-          await runActionHook(block.input.action, block.input.params, task, agent);
-          console.log(`[AgentRunner][${runner.id}][${taskId}] invoked action hook "${block.input.action}" on the follow-up turn`);
+        if (block.type === 'tool_use' && block.name === 'invoke_action') {
+          await runAction(block.input.action, block.input.params, task, agent);
+          console.log(`[AgentRunner][${runner.id}][${taskId}] invoked action "${block.input.action}" on the follow-up turn`);
         }
       }
     } catch (err) {
       // A failed follow-up must never undo a correctly-resolved task.
-      console.error(`[AgentRunner][${runner.id}][${taskId}] action-hook follow-up failed:`, err.message);
+      console.error(`[AgentRunner][${runner.id}][${taskId}] action follow-up failed:`, err.message);
     }
   }
 
@@ -1015,7 +1015,7 @@ const IMPLEMENTATION_TOOLS = [
       required: ['reason']
     }
   },
-  ACTION_HOOK_TOOL,
+  ACTION_TOOL,
 ];
 
 const BASH_FORBIDDEN = [
@@ -1376,12 +1376,12 @@ async function runImplementInWorktree(task, agent, runner) {
         completed = true; // stop the loop; human must resume
         result = { success: true };
 
-      } else if (block.name === 'invoke_action_hook' && build && !build.success) {
+      } else if (block.name === 'invoke_action' && build && !build.success) {
         result = { error: 'Not performed: the project does not build, so the task is not complete.' };
 
-      } else if (block.name === 'invoke_action_hook') {
+      } else if (block.name === 'invoke_action') {
         const { action, params } = block.input;
-        result = await runActionHook(action, params, task, agent);
+        result = await runAction(action, params, task, agent);
       }
 
       toolResults.push({
@@ -1413,7 +1413,7 @@ const TESTING_TOOLS = [
   { name: 'task_log', description: 'Post a short progress note.', input_schema: { type: 'object', properties: { message: { type: 'string' }, progress: { type: 'number', description: '0-100' } }, required: ['message'] } },
   { name: 'task_complete', description: 'Finish with your verdict.', input_schema: { type: 'object', properties: { passed: { type: 'boolean' }, summary: { type: 'string', description: 'At most three plain sentences: the outcome and the next step.' } }, required: ['passed', 'summary'] } },
   { name: 'request_human', description: 'Stop and ask a person for help.', input_schema: { type: 'object', properties: { reason: { type: 'string', description: 'One or two sentences: what is missing and what decision is needed.' } }, required: ['reason'] } },
-  ACTION_HOOK_TOOL,
+  ACTION_TOOL,
 ];
 
 
@@ -1524,7 +1524,7 @@ async function prepareTestContext(workDir, task) {
   };
 }
 
-const SCRIPT_VERDICT_TOOLS = new Set(['read_file', 'task_complete', 'invoke_action_hook']);
+const SCRIPT_VERDICT_TOOLS = new Set(['read_file', 'task_complete', 'invoke_action']);
 
 function recordTestsPassed(db, task, agent, runner, summary) {
   db.prepare('UPDATE tasks SET progress = 100, column_id = ? WHERE id = ?').run('col_humanaction', task.id);
@@ -1723,9 +1723,9 @@ async function runTests(task, agent, runner, subscriptionId, workDir, newTests =
         completed = true;
         result = { success: true };
 
-      } else if (block.name === 'invoke_action_hook') {
+      } else if (block.name === 'invoke_action') {
         const { action, params } = block.input;
-        result = await runActionHook(action, params, task, agent);
+        result = await runAction(action, params, task, agent);
       }
 
       toolResults.push({
@@ -1877,7 +1877,7 @@ const PRODUCING_TOOLS = [
       required: ['reason']
     }
   },
-  ACTION_HOOK_TOOL,
+  ACTION_TOOL,
 ];
 
 // The model has no clock — a default filename convention that embeds "the current
@@ -2033,9 +2033,9 @@ async function runProduceDocument(task, agent, runner) {
         completed = true;
         result = { success: true };
 
-      } else if (block.name === 'invoke_action_hook') {
+      } else if (block.name === 'invoke_action') {
         const { action, params } = block.input;
-        result = await runActionHook(action, params, task, agent);
+        result = await runAction(action, params, task, agent);
       }
 
       toolResults.push({
@@ -2131,7 +2131,7 @@ const VERIFYING_TOOLS = [
       required: ['reason']
     }
   },
-  ACTION_HOOK_TOOL,
+  ACTION_TOOL,
 ];
 
 async function runVerifyDocument(task, agent, runner) {
@@ -2316,9 +2316,9 @@ async function runVerifyDocument(task, agent, runner) {
         completed = true;
         result = { success: true };
 
-      } else if (block.name === 'invoke_action_hook') {
+      } else if (block.name === 'invoke_action') {
         const { action, params } = block.input;
-        result = await runActionHook(action, params, task, agent);
+        result = await runAction(action, params, task, agent);
       }
 
       toolResults.push({

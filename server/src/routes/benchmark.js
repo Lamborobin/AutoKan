@@ -13,15 +13,15 @@ const {
 } = require('../services/benchmarkRunner');
 const { getValidModelIds, THINKING_MODES } = require('../services/modelRegistry');
 const { BUILTIN_EFFECT_IDS, capabilityActions } = require('../services/effects');
-const { ACTION_HOOKS } = require('../services/actionHooks');
+const { ACTIONS } = require('../services/actions');
 
 const router = express.Router();
 
 const VALID_SOURCES = ['manual', 'ai_generated', 'ai_edited', 'cloned_task'];
 // A case may only opt in effects that actually exist — server-emitted ones plus
-// every registered action hook (a hook's registry key is its effect id). Computed
-// rather than hardcoded so a newly registered hook is allow-listable immediately.
-const validEffectIds = () => [...BUILTIN_EFFECT_IDS, ...Object.keys(ACTION_HOOKS)];
+// every registered action (an action's registry key is its effect id). Computed
+// rather than hardcoded so a newly registered action is allow-listable immediately.
+const validEffectIds = () => [...BUILTIN_EFFECT_IDS, ...Object.keys(ACTIONS)];
 function badEffects(list) {
   if (list === undefined || list === null) return null;
   if (!Array.isArray(list)) return 'allowed_effects must be an array of effect ids';

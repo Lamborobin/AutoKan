@@ -169,7 +169,7 @@
       "model_default": "claude-opus-5",
       "max_run_cost_usd": 0.15,
       "trigger_guard": "no_pm_approval_yet",
-      "description": "PM clarifies requirements with the human through Q&A. Single-shot per turn — sleeps between human answers. One extra model call is made only when the instructions name an action hook the agent did not invoke."
+      "description": "PM clarifies requirements with the human through Q&A. Single-shot per turn — sleeps between human answers. One extra model call is made only when the instructions name an action the agent did not invoke."
     },
     {
       "id": "runner_dev_implement",

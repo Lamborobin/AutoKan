@@ -5,7 +5,7 @@ const path = require('path');
 const { PROJECT_DIR, start, use, git, siblings, newProject, newRepo } = require('./helpers');
 
 const done = use('task_complete', { summary: 'Done.' });
-const hook = use('invoke_action_hook', { action: 'notify_all', params: {} });
+const action = use('invoke_action', { action: 'notify_all', params: {} });
 const BUILD = { name: 'x', version: '1.0.0', scripts: { build: 'node build.js' } };
 const BROKEN = "console.error('SyntaxError');process.exit(1)";
 const count = (logs, text) => logs.filter(l => l.action === 'note' && l.message.includes(text)).length;
@@ -27,10 +27,10 @@ for (const [name, files] of Object.entries({
   });
 }
 
-test('a broken build goes back to the agent, and hooks wait until it works', async () => {
+test('a broken build goes back to the agent, and actions wait until it works', async () => {
   newProject({ 'package.json': BUILD, 'build.js': BROKEN });
   const fix = use('write_file', { path: 'build.js', content: '' });
-  const run = await app.run('task_fixed', 'perm_coding', [[done, hook], [fix], [done, hook]], { agentText: 'Run _notify_all_ when done.' });
+  const run = await app.run('task_fixed', 'perm_coding', [[done, action], [fix], [done, action]], { agentText: 'Run _notify_all_ when done.' });
   assert.strictEqual(run.task.human_action_reason, 'PR ready for review');
   assert.match(run.results(1)[0].output, /SyntaxError/);
   assert.strictEqual(count(run.logs, 'notify_all'), 1);

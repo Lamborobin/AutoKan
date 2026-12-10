@@ -22,7 +22,7 @@ An agent's behavior is built from these layers, most general first. Layers 1–2
 
 - The steps in code are given and keep their order. Text in layers 3–7 can add something before, inside, between or after them, but never remove or reorder them.
 - The layers are additive: together they form one whole.
-- Plain text says when, in what order and with what content. An `_action_hook_` marks a real action, and its name must be exact.
+- Plain text says when, in what order and with what content. An `_action_` marks a real action, and its name must be exact.
 
 ## Pipeline
 
@@ -45,6 +45,6 @@ Human Action is the one column for everything that needs a person: a blocker, a 
 
 ## Adding a New Agent Tool
 
-- **A side effect any agent may trigger** becomes an action hook.
+- **A side effect any agent may trigger** becomes an action.
 - **Something only one capability does, or that decides how the task is left**, becomes a tool in that capability's handler. If it decides how the task is left, add it to `outcomeSignals` in `benchmarkRunner.js`.
 - **Log every use on the task**, otherwise benchmarks can't see it.

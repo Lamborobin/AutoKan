@@ -12,7 +12,7 @@ Why things are the way they are. Information only, no rules. An entry is removed
 
 **2026-09-28 — A timeout must cancel the request, not just stop waiting for it.** The SDK retries timed-out requests, so an abandoned call could keep running and billing in the background. Aborting it is final.
 
-**2026-08-21 — The Planner gets one extra turn for action hooks, not a loop.** It makes a single call, and models are inconsistent at sending an outcome and a hook together. The extra turn only happens when the instructions name a hook it didn't invoke, so a normal run costs the same.
+**2026-08-21 — The Planner gets one extra turn for actions, not a loop.** It makes a single call, and models are inconsistent at sending an outcome and an action together. The extra turn only happens when the instructions name an action it didn't invoke, so a normal run costs the same.
 
 **2026-08-21 — A run that ends without an outcome goes to Human Action.** It used to stop silently, leaving the task stuck. The limit of 30 iterations stayed: lowering it would only cut off legitimate work.
 
