@@ -4,10 +4,12 @@ Planned but not built, in priority order.
 
 ## Next
 
+- **Fix the code against the role specs** — every line marked ? in `dev/roles/` is a bug, fixed once all specs are written. Also remove the old routes that let an outside caller act as the Planner.
 - **Compare old and new agent texts in the benchmark** — the texts were shortened in December 2026 without a real run.
 - **CI step for the test suite** — run `npm test` on every PR.
-- **Check hook names on save** — warn when a hook name in an instruction doesn't exist, and suggest names while typing.
-- **Scoping action hooks** — settings for who may use which hook, for example per agent or board. Every layer can still ask for any hook in text. Not designed yet.
+- **Rename hooks to actions** — one name, "action", in the code, the UI and the docs.
+- **Check action names on save** — warn when an action name in an instruction doesn't exist. Typing `__` opens a search box to pick from the list of actions.
+- **Scoping actions** — settings for who may use which action, for example per agent or board. Every layer can still ask for any action in text. Not designed yet.
 - **A last turn with the result** — the Coder's run ends before it sees the PR the server creates, so "send the link when the PR is created" can't be followed. Not decided yet.
 
 ## Testing
