@@ -55,7 +55,7 @@
       "template_system_prompt": null,
       "personality_file": null,
       "permissions": ["task:read", "task:move", "task:update:status", "task:update:progress", "task:log", "task:request_human"],
-      "role_ids": ["perm_verifying", "role_access_testing"]
+      "role_ids": ["perm_verifying", "role_access_verifying"]
     },
     {
       "id": "tpl_test",
@@ -69,7 +69,7 @@
       "template_system_prompt": null,
       "personality_file": "instructions/run-code-tests.md",
       "permissions": ["task:read", "task:move", "task:update:status", "task:update:progress", "task:log", "task:request_human"],
-      "role_ids": ["perm_coding_tester", "role_access_testing"]
+      "role_ids": ["perm_coding_tester", "role_access_verifying"]
     },
     {
       "id": "tpl_test_regression",
@@ -83,7 +83,7 @@
       "template_system_prompt": null,
       "personality_file": "instructions/regression-test.md",
       "permissions": ["task:read", "task:move", "task:update:status", "task:update:progress", "task:log", "task:request_human"],
-      "role_ids": ["perm_test_regression", "role_access_testing"]
+      "role_ids": ["perm_test_regression", "role_access_verifying"]
     }
   ],
   "steel_agents": [
@@ -115,7 +115,7 @@
       "model": "claude-sonnet-5",
       "color": "#10b981",
       "description": "Verifies documents against Nordstahl's quality standards and ISO 9001 / ISO 45001 compliance criteria. Produces a structured pass/fail report.",
-      "role_ids": ["perm_verifying", "role_access_testing"]
+      "role_ids": ["perm_verifying", "role_access_verifying"]
     }
   ],
 
@@ -148,7 +148,7 @@
       "model": "claude-sonnet-5",
       "color": "#10b981",
       "description": "Verifies documents against Norvik Health's clinical document standard and patient-safety criteria. Produces a structured pass/fail report.",
-      "role_ids": ["perm_verifying", "role_access_testing"]
+      "role_ids": ["perm_verifying", "role_access_verifying"]
     }
   ],
 
@@ -181,7 +181,7 @@
       "model": "claude-sonnet-5",
       "description": "Verifies documents against Meridian Capital's document standard and regulatory criteria. Produces a structured pass/fail report.",
       "color": "#10b981",
-      "role_ids": ["perm_verifying", "role_access_testing"]
+      "role_ids": ["perm_verifying", "role_access_verifying"]
     }
   ],
 
@@ -214,7 +214,7 @@
       "model": "claude-sonnet-5",
       "description": "Granskar dokument mot Nordvik Kredits dokumentstandard och regulatoriska kriterier. Tar fram en strukturerad godkänd/underkänd-rapport.",
       "color": "#10b981",
-      "role_ids": ["perm_verifying", "role_access_testing"]
+      "role_ids": ["perm_verifying", "role_access_verifying"]
     }
   ],
 
@@ -247,7 +247,7 @@
       "model": "claude-sonnet-5",
       "color": "#8b5cf6",
       "description": "Runs tests for the Velour board.",
-      "role_ids": ["perm_coding_tester", "role_access_testing"]
+      "role_ids": ["perm_coding_tester", "role_access_verifying"]
     },
     {
       "id": "agent_test_regression_velour",
@@ -257,7 +257,7 @@
       "model": "claude-sonnet-5",
       "color": "#14b8a6",
       "description": "Reproduces reported bugs and verifies fixes for the Velour board.",
-      "role_ids": ["perm_test_regression", "role_access_testing"]
+      "role_ids": ["perm_test_regression", "role_access_verifying"]
     }
   ]
 }

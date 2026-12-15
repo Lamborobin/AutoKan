@@ -200,6 +200,7 @@ router.delete('/:memberId', requireAuth, (req, res) => {
   if (!member) return res.status(404).json({ error: 'Member not found' });
 
   db.prepare('DELETE FROM project_members WHERE id = ?').run(memberId);
+  db.prepare('UPDATE tasks SET assigned_user_id = NULL WHERE project_id = ? AND assigned_user_id = ?').run(projectId, member.user_id);
   res.json({ ok: true });
 });
 

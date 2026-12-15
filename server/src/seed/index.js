@@ -64,7 +64,7 @@ function seedRoles(db) {
   [
     ['role_access_backlog',     'Backlog',      'Can be assigned to Backlog tasks',      JSON.stringify(['col_backlog']),     '#64748b', 'column_access'],
     ['role_access_inprogress',  'In Progress',  'Can be assigned to In Progress tasks',  JSON.stringify(['col_inprogress']),  '#3b82f6', 'column_access'],
-    ['role_access_testing',     'Testing',      'Can be assigned to Testing tasks',      JSON.stringify(['col_testing']),     '#8b5cf6', 'column_access'],
+    ['role_access_verifying',   'Verifying',    'Can be assigned to Verifying tasks',    JSON.stringify(['col_verifying']),   '#8b5cf6', 'column_access'],
     ['role_access_humanaction', 'Human Action', 'Can be assigned to Human Action tasks', JSON.stringify(['col_humanaction']), '#f59e0b', 'column_access'],
     ['role_access_done',        'Done',         'Can be assigned to Done tasks',         JSON.stringify(['col_done']),        '#10b981', 'column_access'],
     ['role_access_any',         'All Columns',  'Can be assigned to any column',         JSON.stringify([]),                  '#6b7280', 'column_access'],
@@ -86,7 +86,7 @@ function seedColumns(db) {
     ['col_unassigned',  'Unassigned',   -1, '#f59e0b', 1],
     ['col_backlog',     'Backlog',       0, '#64748b', 1],
     ['col_inprogress',  'In Progress',   1, '#3b82f6', 1],
-    ['col_testing',     'Testing',       2, '#8b5cf6', 1],
+    ['col_verifying',   'Verifying',     2, '#8b5cf6', 1],
     ['col_humanaction', 'Human Action',  3, '#f59e0b', 1],
     ['col_done',        'Done',          4, '#10b981', 1],
   ].forEach(c => insert.run(...c));

@@ -16,6 +16,8 @@ Two kinds of judgment calls come up in this repo: filling in **content** within 
 
 Change any markdown file in this repo without the user's agreement (a direct chat instruction to do so counts as agreement).
 
+Files in `dev/roles/` are prohibited to change unless the user asks for it.
+
 ---
 
 ## What to read, and when
@@ -27,6 +29,7 @@ Change any markdown file in this repo without the user's agreement (a direct cha
 | `dev/markdown.md` | Editing any markdown file — read before editing |
 | `dev/markdown-review.md` | The user asks to review, verify or optimise markdown — follow it |
 | `dev/agents.md` | Agent logic, pipeline, instruction layers, cost, agent tools |
+| `dev/roles/` | Checking what a role is for, its flow, or whether code behaves as it should |
 | `dev/frontend.md` | Any file under `app/src/` |
 | `dev/architecture.md` | Where things belong, structure, runners, effects |
 | `dev/decisions.md` | Before reversing or changing a significant design decision |
@@ -47,6 +50,7 @@ Before you call a change done, search all markdown for what it affects, includin
 | `dev/markdown.md` | A rule for writing or structuring markdown is agreed on | Imperative. No backstory. |
 | `dev/markdown-review.md` | The user changes what a markdown review should check | Short checklist. No backstory. |
 | `dev/agents.md` | Agent behavior, flows, or the instruction file system changes | Explanatory. Describes how agents behave, partially commands to follow. |
+| `dev/roles/` | The user asks to change how a role works | Short. Flow, outcomes and rules only, no wording for the AI. |
 | `dev/frontend.md` | A frontend or design rule is agreed on | Short rules. No file lists. |
 | `dev/architecture.md` | A structural or system design decision is made | How the parts fit together and why. Nothing a search in the code answers. |
 | `dev/decisions.md` | A significant design decision is made or reversed | Past-tense, ADR-style ("we decided X because Y"). Plain-English and high-level — the *why*, not the implementation (that lives in the reference docs). Informational only — no rules, no how-to, no logic. |

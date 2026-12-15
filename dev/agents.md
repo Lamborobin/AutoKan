@@ -22,21 +22,21 @@ An agent's behavior is built from these layers, most general first. Layers 1–2
 
 - The steps in code are given and keep their order. Text in layers 3–7 can add something before, inside, between or after them, but never remove or reorder them.
 - The layers are additive: together they form one whole.
-- Plain text says when, in what order and with what content. An `_action_hook_` marks a real action, and its name must be exact.
+- Plain text says when, in what order and with what content. An `_action_` marks a real action, and its name must be exact.
 
 ## Pipeline
 
 ```
-Backlog → In Progress → Testing → Human Action → Done
+Backlog → In Progress → Verifying → Human Action → Done
 ```
 
 Human Action is the one column for everything that needs a person: a blocker, a sign-off or a failure. Agents solve problems in their own work, such as a build error, and stop only when they can't get further. An error the agent can't fix, such as a quota, a rejected key or a service that is down, always goes to Human Action; `dispatch()` handles it for every agent, so a handler just throws.
 
 1. **Planning** starts when the Planner is assigned. A human signs off before work can begin.
-2. **Every other agent waits for an explicit Start**, where a human picks the agent and what it may do.
-3. **Code** must build before the Coder can finish; a failed build goes back to the same run. It then goes to Human Action for PR review, then to Testing once approved or merged. With auto-complete it is merged and goes straight to Testing. How branches are used is up to each project and written in its board context; the default is a branch per task and a PR.
+2. **Every other agent waits for an explicit Start**, where a human picks the agent and what it may do. A human can also own the task and do the work, or stop an agent at any time.
+3. **Code** must build before the Coder can finish; a failed build goes back to the same run. It then goes to Human Action for PR review, then to Verifying once approved or merged. With auto-complete it is merged and goes straight to Verifying. How branches are used is up to each project and written in its board context; the default is a branch per task and a PR.
 4. **Code tests** run in a temporary checkout of the task's own branch, or in the linked folder if there is none. They always end in Human Action, pass or fail.
-5. **Documents** go to Human Action for sign-off. Verification passes them to Done; a failure goes back to the producer once, with the remarks, then to Human Action.
+5. **Documents** go to Human Action for sign-off. Verification passes them to Done; a failure goes back once to the person or agent who wrote it, with the remarks, then to Human Action.
 
 ## Cost
 
@@ -45,6 +45,6 @@ Human Action is the one column for everything that needs a person: a blocker, a 
 
 ## Adding a New Agent Tool
 
-- **A side effect any agent may trigger** becomes an action hook.
+- **A side effect any agent may trigger** becomes an action.
 - **Something only one capability does, or that decides how the task is left**, becomes a tool in that capability's handler. If it decides how the task is left, add it to `outcomeSignals` in `benchmarkRunner.js`.
 - **Log every use on the task**, otherwise benchmarks can't see it.

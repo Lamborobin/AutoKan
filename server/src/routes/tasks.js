@@ -4,12 +4,13 @@ const path = require('path');
 const { v4: uuidv4 } = require('uuid');
 const { getDb } = require('../db');
 const { requirePermission, attachAgent, requireAuth } = require('../middleware/auth');
-const { triggerRunner } = require('../services/agentRunner');
+const { triggerRunner, isRunning, stopRun } = require('../services/agentRunner');
 const { capabilityActions, defaultEnabledFor, enabledList, runModeOf, LIVE, notifyHumanActionMembers } = require('../services/effects');
 const { broadcast } = require('../sse');
 const { sendMentionEmail } = require('../services/emailService');
 const { createNotification } = require('../services/notificationsService');
 const { PROJECT_ROOT } = require('../utils/instructions');
+const { canAgentBeInColumn, settleOwner, isBoardMember, userName } = require('../utils/assignment');
 
 const router = express.Router();
 
@@ -22,22 +23,21 @@ function getAgentCapabilities(agentId, db) {
   catch { return []; }
 }
 
-// Dynamic role-based column access check — works for system and custom columns
-function canAgentBeInColumn(agentId, columnId, db) {
-  if (!agentId || agentId === 'human') return true;
-  if (columnId === 'col_unassigned') return true;
-  const columnRoles = db.prepare(
-    "SELECT id, allowed_column_ids FROM roles WHERE type = 'column_access'"
-  ).all().filter(r => {
-    try { return JSON.parse(r.allowed_column_ids || '[]').includes(columnId); }
-    catch { return false; }
-  });
-  if (columnRoles.length === 0) return true; // no role restricts this column
-  const agent = db.prepare('SELECT role_ids FROM agents WHERE id = ?').get(agentId);
-  if (!agent) return false;
-  const agentRoleIds = JSON.parse(agent.role_ids || '[]');
-  if (agentRoleIds.includes('role_access_any')) return true;
-  return columnRoles.some(r => agentRoleIds.includes(r.id));
+function workingAgent(task, db) {
+  if (!isRunning(task.id)) return null;
+  return db.prepare('SELECT name FROM agents WHERE id = ?').get(task.assigned_agent_id)?.name || 'An agent';
+}
+
+function assignmentError(db, projectId, agentId, userId) {
+  if (agentId && userId) return 'A task is assigned to either an agent or a person, not both';
+  if (userId && !isBoardMember(db, projectId, userId)) return 'That person is not a member of this board';
+  return null;
+}
+
+function logAssignedUser(db, task, userId, actor, byUserId) {
+  db.prepare('INSERT INTO task_logs (id, task_id, agent_id, action, message) VALUES (?, ?, ?, ?, ?)')
+    .run(uuidv4(), task.id, actor, 'note', `Assigned to ${userName(db, userId)}`);
+  if (userId !== byUserId) createNotification(userId, 'task_assigned', 'Task assigned to you', `"${task.title}"`, `?task=${task.id}`);
 }
 
 // Helper: task is locked when it has a PM planning process underway and not yet fully approved
@@ -54,6 +54,7 @@ function fmt(task) {
     pm_checklist: task.pm_checklist ? JSON.parse(task.pm_checklist) : null,
     allowed_effects: enabledList(task),
     is_locked: isTaskLocked(task),
+    is_running: isRunning(task.id),
   };
 }
 
@@ -84,6 +85,7 @@ router.get('/', attachAgent, (req, res) => {
       metadata: JSON.parse(t.metadata || '{}'),
       pm_checklist: t.pm_checklist ? JSON.parse(t.pm_checklist) : null,
       is_locked: isTaskLocked(t),
+      is_running: isRunning(t.id),
     })));
 });
 
@@ -107,6 +109,7 @@ router.get('/:id', attachAgent, (req, res) => {
     metadata: JSON.parse(task.metadata || '{}'),
     pm_checklist: task.pm_checklist ? JSON.parse(task.pm_checklist) : null,
     is_locked: isTaskLocked(task),
+    is_running: isRunning(task.id),
     logs
   });
 });
@@ -153,7 +156,7 @@ router.post('/', requirePermission('task:create'), (req, res) => {
   const db = getDb();
   const {
     title, description, acceptance_criteria, column_id = 'col_backlog',
-    assigned_agent_id, priority = 'medium', complexity = 'medium',
+    assigned_agent_id, assigned_user_id, priority = 'medium', complexity = 'medium',
     auto_complete = 0, project_id,
     tags = [], metadata = {}, allowed_effects
   } = req.body;
@@ -167,6 +170,9 @@ router.post('/', requirePermission('task:create'), (req, res) => {
   // Use provided project_id (required from frontend; agents pass theirs explicitly)
   const resolvedProject = project_id || null;
 
+  const invalid = assignmentError(db, resolvedProject, assigned_agent_id, assigned_user_id);
+  if (invalid) return res.status(400).json({ error: invalid });
+
   const id = 'task_' + uuidv4().replace(/-/g, '').slice(0, 12);
 
   // If a planning-capable agent is assigned at creation time in Backlog, auto-request planning review
@@ -177,9 +183,9 @@ router.post('/', requirePermission('task:create'), (req, res) => {
   }
 
   db.prepare(`
-    INSERT INTO tasks (id, title, description, acceptance_criteria, column_id, assigned_agent_id, priority, complexity, auto_complete, tags, metadata, allowed_effects, pm_approval_status, project_id)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(id, title, description, acceptance_criteria || null, column_id, assigned_agent_id || null, priority, complexity,
+    INSERT INTO tasks (id, title, description, acceptance_criteria, column_id, assigned_agent_id, assigned_user_id, priority, complexity, auto_complete, tags, metadata, allowed_effects, pm_approval_status, project_id)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(id, title, description, acceptance_criteria || null, column_id, assigned_agent_id || null, assigned_user_id || null, priority, complexity,
     auto_complete ? 1 : 0, JSON.stringify(tags), JSON.stringify(metadata),
     Array.isArray(allowed_effects) ? JSON.stringify(allowed_effects) : null, pmReviewStatus, resolvedProject);
 
@@ -199,6 +205,7 @@ router.post('/', requirePermission('task:create'), (req, res) => {
   }
 
   const task = db.prepare('SELECT * FROM tasks WHERE id = ?').get(id);
+  if (assigned_user_id) logAssignedUser(db, task, assigned_user_id, agentId, req.user?.sub);
   const fmtTask = fmt(task);
   res.status(201).json(fmtTask);
   broadcast('task_updated', { task: fmtTask });
@@ -212,6 +219,15 @@ router.patch('/:id', requirePermission('task:update'), (req, res) => {
   const db = getDb();
   const task = db.prepare('SELECT * FROM tasks WHERE id = ?').get(req.params.id);
   if (!task) return res.status(404).json({ error: 'Task not found' });
+
+  if (req.body.assigned_agent_id !== undefined || req.body.assigned_user_id !== undefined) {
+    const working = workingAgent(task, db);
+    if (working) return res.status(409).json({ error: `${working} is working on this task. Stop it before you assign the task to someone else.` });
+    const invalid = assignmentError(db, task.project_id, req.body.assigned_agent_id, req.body.assigned_user_id);
+    if (invalid) return res.status(400).json({ error: invalid });
+    if (req.body.assigned_user_id) req.body.assigned_agent_id = null;
+    if (req.body.assigned_agent_id) req.body.assigned_user_id = null;
+  }
 
   // Validate assignment restrictions via role-based rules
   if (req.body.assigned_agent_id !== undefined) {
@@ -230,7 +246,7 @@ router.patch('/:id', requirePermission('task:update'), (req, res) => {
 
   // Content fields are locked while task is in PM planning phase
   const locked = isTaskLocked(task);
-  const CONTENT_FIELDS = ['title', 'description', 'acceptance_criteria', 'priority', 'complexity', 'tags', 'metadata', 'assigned_agent_id', 'recommended_model'];
+  const CONTENT_FIELDS = ['title', 'description', 'acceptance_criteria', 'priority', 'complexity', 'tags', 'metadata', 'assigned_agent_id', 'assigned_user_id', 'recommended_model'];
   const tryingContentEdit = CONTENT_FIELDS.some(f => req.body[f] !== undefined);
   if (locked && tryingContentEdit && !permissions.includes('*')) {
     return res.status(409).json({
@@ -243,7 +259,7 @@ router.patch('/:id', requirePermission('task:update'), (req, res) => {
 
   // PM/human can update everything (when not locked, or when human overrides)
   if (hasFullUpdate) {
-    const { title, description, acceptance_criteria, priority, complexity, auto_complete, tags, metadata, assigned_agent_id, recommended_model } = req.body;
+    const { title, description, acceptance_criteria, priority, complexity, auto_complete, tags, metadata, assigned_agent_id, assigned_user_id, recommended_model } = req.body;
     if (title !== undefined) allowed.title = title;
     if (description !== undefined) allowed.description = description;
     if (acceptance_criteria !== undefined) allowed.acceptance_criteria = acceptance_criteria;
@@ -253,6 +269,8 @@ router.patch('/:id', requirePermission('task:update'), (req, res) => {
     if (tags !== undefined) allowed.tags = JSON.stringify(tags);
     if (metadata !== undefined) allowed.metadata = JSON.stringify(metadata);
     if (assigned_agent_id !== undefined) allowed.assigned_agent_id = assigned_agent_id;
+    if (assigned_user_id !== undefined) allowed.assigned_user_id = assigned_user_id;
+    if (assigned_agent_id === null) allowed.allowed_effects = null;
     if (recommended_model !== undefined) allowed.recommended_model = recommended_model;
   }
 
@@ -272,6 +290,10 @@ router.patch('/:id', requirePermission('task:update'), (req, res) => {
   const agentId = agent && db.prepare('SELECT id FROM agents WHERE id = ?').get(agent.id) ? agent.id : null;
   db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, message) VALUES (?, ?, ?, ?, ?)`)
     .run(uuidv4(), task.id, agentId, 'updated', `Fields updated: ${Object.keys(allowed).join(', ')}`);
+
+  if (allowed.assigned_user_id && allowed.assigned_user_id !== task.assigned_user_id) {
+    logAssignedUser(db, task, allowed.assigned_user_id, agentId, req.user?.sub);
+  }
 
   // Assignment bookkeeping. Planning is the ONE capability that still dispatches
   // straight off the dropdown: its runner is a conversation the human is already
@@ -357,6 +379,8 @@ router.post('/:id/start', requirePermission('task:create'), (req, res) => {
   const { assigned_agent_id, allowed_effects } = req.body;
   const agentId = assigned_agent_id !== undefined ? assigned_agent_id : task.assigned_agent_id;
   if (!agentId) return res.status(400).json({ error: 'A task needs an assigned agent before it can be started' });
+  const working = workingAgent(task, db);
+  if (working) return res.status(409).json({ error: `${working} is already working on this task.` });
 
   const agentRow = db.prepare('SELECT id, active FROM agents WHERE id = ?').get(agentId);
   if (!agentRow) return res.status(400).json({ error: 'Unknown agent' });
@@ -382,7 +406,7 @@ router.post('/:id/start', requirePermission('task:create'), (req, res) => {
     return res.status(400).json({ error: `${capability} cannot perform: ${unknown.join(', ')}. Allowed: ${permitted.join(', ')}` });
   }
 
-  db.prepare('UPDATE tasks SET assigned_agent_id = ?, allowed_effects = ? WHERE id = ?')
+  db.prepare('UPDATE tasks SET assigned_agent_id = ?, assigned_user_id = NULL, allowed_effects = ? WHERE id = ?')
     .run(agentId, JSON.stringify(effects), task.id);
 
   const actor = req.agent && db.prepare('SELECT id FROM agents WHERE id = ?').get(req.agent.id) ? req.agent.id : null;
@@ -395,6 +419,20 @@ router.post('/:id/start', requirePermission('task:create'), (req, res) => {
   broadcast('task_updated', { task: updated });
 
   triggerRunner(task.id);
+});
+
+// POST /tasks/:id/stop — a person stops the agent working on the task
+router.post('/:id/stop', requirePermission('task:update'), async (req, res, next) => {
+  try {
+    if (req.agent.id !== 'human') return res.status(403).json({ error: 'Only a person can stop an agent' });
+    const db = getDb();
+    if (!db.prepare('SELECT 1 FROM tasks WHERE id = ?').get(req.params.id)) return res.status(404).json({ error: 'Task not found' });
+    if (!isRunning(req.params.id)) return res.status(409).json({ error: 'No agent is working on this task' });
+    await stopRun(req.params.id, req.user ? userName(db, req.user.sub) : 'a person');
+    res.json(fmt(db.prepare('SELECT * FROM tasks WHERE id = ?').get(req.params.id)));
+  } catch (err) {
+    next(err);
+  }
 });
 
 // POST /tasks/:id/move — move task to a different column
@@ -420,16 +458,8 @@ router.post('/:id/move', requirePermission('task:move'), (req, res) => {
     });
   }
 
-  // Block move if the task's assigned agent doesn't have column access
-  if (task.assigned_agent_id && task.assigned_agent_id !== 'human') {
-    if (!canAgentBeInColumn(task.assigned_agent_id, column_id, db)) {
-      const agent = db.prepare('SELECT name FROM agents WHERE id = ?').get(task.assigned_agent_id);
-      return res.status(403).json({
-        error: `${agent?.name || task.assigned_agent_id} does not have access to that column. Re-assign the task first or grant the agent column access.`,
-        agent_column_mismatch: true,
-      });
-    }
-  }
+  const working = workingAgent(task, db);
+  if (working) return res.status(409).json({ error: `${working} is working on this task. Stop it before you move the task.` });
 
   const fromColumn = task.column_id;
   db.prepare('UPDATE tasks SET column_id = ? WHERE id = ?').run(column_id, task.id);
@@ -437,6 +467,11 @@ router.post('/:id/move', requirePermission('task:move'), (req, res) => {
   const agentId = req.agent && db.prepare('SELECT id FROM agents WHERE id = ?').get(req.agent.id) ? req.agent.id : null;
   db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, from_column, to_column, message) VALUES (?, ?, ?, ?, ?, ?, ?)`)
     .run(uuidv4(), task.id, agentId, 'moved', fromColumn, column_id, message || `Moved by ${req.agent?.name || req.agent?.role || 'unknown'}`);
+  settleOwner(db, task.id, fromColumn);
+  const movedTo = db.prepare('SELECT assigned_user_id FROM tasks WHERE id = ?').get(task.id).assigned_user_id;
+  if (movedTo && movedTo !== task.assigned_user_id && movedTo !== req.user?.sub) {
+    createNotification(movedTo, 'task_assigned', 'Task sent back to you', `"${task.title}"`, `?task=${task.id}`);
+  }
 
   const updated = db.prepare('SELECT * FROM tasks WHERE id = ?').get(task.id);
 
@@ -520,7 +555,7 @@ router.post('/:id/request_human', requirePermission('task:request_human'), (req,
   notifyHumanActionMembers(db, task.id, reason || 'Human action required').catch(() => {});
 });
 
-// POST /tasks/:id/approve_pr — human approves the PR, moves task to Testing
+// POST /tasks/:id/approve_pr — human approves the PR, moves task to Verifying
 router.post('/:id/approve_pr', requirePermission('task:approve'), (req, res) => {
   const db = getDb();
   const task = db.prepare('SELECT * FROM tasks WHERE id = ?').get(req.params.id);
@@ -528,11 +563,12 @@ router.post('/:id/approve_pr', requirePermission('task:approve'), (req, res) => 
   if (task.column_id !== 'col_humanaction') return res.status(400).json({ error: 'Task is not in Human Action' });
   if (!task.pr_url) return res.status(400).json({ error: 'No PR URL on this task' });
 
-  db.prepare(`UPDATE tasks SET column_id = 'col_testing', requires_human_action = 0, human_action_reason = NULL WHERE id = ?`)
+  db.prepare(`UPDATE tasks SET column_id = 'col_verifying', requires_human_action = 0, human_action_reason = NULL WHERE id = ?`)
     .run(task.id);
 
   db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, from_column, to_column, message) VALUES (?, ?, ?, ?, ?, ?, ?)`)
-    .run(uuidv4(), task.id, 'human', 'pr_approved', 'col_humanaction', 'col_testing', `PR approved, moved to Testing`);
+    .run(uuidv4(), task.id, null, 'pr_approved', 'col_humanaction', 'col_verifying', `PR approved, moved to Verifying`);
+  settleOwner(db, task.id, 'col_humanaction');
 
   const updated = db.prepare('SELECT * FROM tasks WHERE id = ?').get(task.id);
   const fmtUpdated = fmt(updated);
@@ -540,7 +576,7 @@ router.post('/:id/approve_pr', requirePermission('task:approve'), (req, res) => 
   broadcast('task_updated', { task: fmtUpdated });
 });
 
-// GET /tasks/:id/check_pr — check GitHub; if merged, auto-advance to Testing
+// GET /tasks/:id/check_pr — check GitHub; if merged, auto-advance to Verifying
 router.get('/:id/check_pr', requirePermission('task:approve'), async (req, res, next) => {
   try {
     const db = getDb();
@@ -567,12 +603,13 @@ router.get('/:id/check_pr', requirePermission('task:approve'), async (req, res, 
     const alreadyLogged = db.prepare(`SELECT id FROM task_logs WHERE task_id = ? AND action = 'pr_approved'`).get(task.id);
     if (!alreadyLogged) {
       db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, from_column, to_column, message) VALUES (?, ?, ?, ?, ?, ?, ?)`)
-        .run(uuidv4(), task.id, null, 'pr_approved', task.column_id, 'col_testing', 'PR merged on GitHub');
+        .run(uuidv4(), task.id, null, 'pr_approved', task.column_id, 'col_verifying', 'PR merged on GitHub');
     }
 
     if (task.column_id === 'col_humanaction') {
-      db.prepare(`UPDATE tasks SET column_id = 'col_testing', requires_human_action = 0, human_action_reason = NULL WHERE id = ?`)
+      db.prepare(`UPDATE tasks SET column_id = 'col_verifying', requires_human_action = 0, human_action_reason = NULL WHERE id = ?`)
         .run(task.id);
+      settleOwner(db, task.id, 'col_humanaction');
     }
 
     const updated = db.prepare('SELECT * FROM tasks WHERE id = ?').get(task.id);
@@ -648,12 +685,13 @@ router.post('/:id/sync_github', requireAuth, async (req, res, next) => {
       const alreadyLogged = db.prepare(`SELECT id FROM task_logs WHERE task_id = ? AND action = 'pr_approved'`).get(task.id);
       if (!alreadyLogged) {
         db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, from_column, to_column, message) VALUES (?, ?, NULL, ?, ?, ?, ?)`)
-          .run(uuidv4(), task.id, 'pr_approved', task.column_id, 'col_testing', 'PR merged on GitHub');
+          .run(uuidv4(), task.id, 'pr_approved', task.column_id, 'col_verifying', 'PR merged on GitHub');
         added++;
       }
       if (task.column_id === 'col_humanaction') {
-        db.prepare(`UPDATE tasks SET column_id = 'col_testing', requires_human_action = 0, human_action_reason = NULL WHERE id = ?`)
+        db.prepare(`UPDATE tasks SET column_id = 'col_verifying', requires_human_action = 0, human_action_reason = NULL WHERE id = ?`)
           .run(task.id);
+        settleOwner(db, task.id, 'col_humanaction');
         const advanced = db.prepare('SELECT * FROM tasks WHERE id = ?').get(task.id);
         broadcast('task_updated', { task: fmt(advanced) });
       }

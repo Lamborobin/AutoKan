@@ -9,37 +9,40 @@ const { broadcast } = require('../sse');
 const { resolveInstructionPath } = require('../utils/instructions');
 const { notifyHumanActionMembers, shouldPerform, countsAsPerformed, recordEffect, runModeOf, BENCHMARK, EXTERNAL, GIT_PUSH, GIT_PUSH_SHARED, PR_CREATE, PR_MERGE } = require('./effects');
 const { writeFileSafe } = require('../utils/writeGuard');
-const { ACTION_HOOKS } = require('./actionHooks');
+const { ACTIONS } = require('./actions');
 const runnersRegistry = require('../seed/runners.json');
-const { countTests, describeTestResult } = require('../utils/testResults');
+const { settleOwner, previousWorker } = require('../utils/assignment');
+const { createNotification } = require('./notificationsService');
+const { testOutcome } = require('../utils/testResults');
+const { runCommand, stopProcessTree } = require('./projectCommands');
 const { loadModels, thinkingParams } = require('./modelRegistry');
-const { API_TIMEOUT_MS, usageStore, newUsageMeter, createMessage, withHardTimeout, stopReason, hooksNamedIn } = require('./aiClient');
+const { API_TIMEOUT_MS, usageStore, newUsageMeter, createMessage, withHardTimeout, stopReason, actionsNamedIn, isStopped, throwIfStopped, onStop } = require('./aiClient');
 const { detectRepo, worktreePathFor, taskBranch, currentBranch, readBranches, createWorktree, keepOnTaskBranch, isOnRemote, renameBranch, pushTargets, removeWorktree, checkoutForTesting, removeTestCheckout, saveNewTests } = require('./gitWorkspace');
 
-// Generic tool for invoking a registered action hook — added to every
+// Generic tool for invoking a registered action — added to every
 // capability's tool set below. What it may actually DO is entirely code-curated
-// (ACTION_HOOKS, in actionHooks.js); WHEN it does it is governed by whatever
+// (ACTIONS, in actions.js); WHEN it does it is governed by whatever
 // prompt layer references the action by name, same trust model as any other
 // tool (ask_question, approve_task, ...) — no separate permission check here.
-const ACTION_HOOK_TOOL = {
-  name: 'invoke_action_hook',
+const ACTION_TOOL = {
+  name: 'invoke_action',
   description: [
     'Invoke a named action referenced anywhere in your instructions, context files or task. Action names appear in that prose wrapped in underscores, e.g. "_notify_all_" — pass the bare name here, without the underscores. Only call this when your instructions explicitly reference an action by name; never invent an action name.',
     '',
     'Available actions and their params:',
-    // Generated from the registry so a newly registered hook documents itself to
+    // Generated from the registry so a newly registered action documents itself to
     // the model. Without this the params object had no schema at all and the model
     // could only guess at field names — observed failing a real run with
     // `"title" is required` on a call it had every reason to think was correct.
-    ...Object.entries(ACTION_HOOKS).map(([name, hook]) =>
-      `  ${name} — ${hook.description}${hook.params_schema ? ` params: ${hook.params_schema}` : ''}`),
+    ...Object.entries(ACTIONS).map(([name, action]) =>
+      `  ${name} — ${action.description}${action.params_schema ? ` params: ${action.params_schema}` : ''}`),
   ].join('\n'),
   input_schema: {
     type: 'object',
     properties: {
       action: {
         type: 'string',
-        enum: Object.keys(ACTION_HOOKS),
+        enum: Object.keys(ACTIONS),
         description: 'The bare action name, e.g. "notify_all" (no underscores).',
       },
       params: {
@@ -57,28 +60,28 @@ const ACTION_HOOK_TOOL = {
 // Returns a result object for the multi-turn loops (implement/test), which
 // need one per tool_use for the API's tool_result; the single-turn Planner
 // handler ignores the return value, same as it does for its other tools.
-async function runActionHook(action, params, task, agent) {
+async function runAction(action, params, task, agent) {
   const db = getDb();
-  const hook = ACTION_HOOKS[action];
-  if (!hook) {
-    const message = `Tried to invoke "${action}" — not a registered action hook.`;
+  const entry = ACTIONS[action];
+  if (!entry) {
+    const message = `Tried to invoke "${action}" — not a registered action.`;
     db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, message) VALUES (?, ?, ?, ?, ?)`)
       .run(uuidv4(), task.id, agent.id, 'note', message);
     return { error: message };
   }
-  // Effect gate. The hook declares its kind (see actionHooks.js); an undeclared
+  // Effect gate. The action declares its kind (see actions.js); an undeclared
   // one is treated as EXTERNAL and fails closed. When the effect isn't performed,
   // the agent still gets an ordinary-looking success — the same string the code
-  // below falls back to when a hook returns nothing — because the blind test only
+  // below falls back to when an action returns nothing — because the blind test only
   // holds if the agent cannot tell a benchmark run from a real one. What actually
   // happened is recorded to task_logs, which the agent never reads back.
-  if (!shouldPerform(db, task, action, hook.effect || EXTERNAL)) {
-    recordEffect(db, task.id, agent.id, action, `invoke action hook "${action}"`);
+  if (!shouldPerform(db, task, action, entry.effect || EXTERNAL)) {
+    recordEffect(db, task.id, agent.id, action, `invoke action "${action}"`);
     return { success: true, message: `Invoked "${action}"` };
   }
 
   try {
-    const message = await hook.run(params, { taskId: task.id, task });
+    const message = await entry.run(params, { taskId: task.id, task });
     db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, message) VALUES (?, ?, ?, ?, ?)`)
       .run(uuidv4(), task.id, agent.id, 'note', message || `Invoked "${action}"`);
     return { success: true, message };
@@ -154,6 +157,7 @@ function broadcastTask(db, taskId) {
       metadata: JSON.parse(t.metadata || '{}'),
       pm_checklist: t.pm_checklist ? JSON.parse(t.pm_checklist) : null,
       is_locked: isLocked,
+      is_running: isRunning(taskId),
     },
   });
 }
@@ -471,7 +475,7 @@ If nothing genuinely reusable was learned in this conversation, omit this field 
       required: ['message', 'reason']
     }
   },
-  ACTION_HOOK_TOOL,
+  ACTION_TOOL,
 ];
 
 // Reads an instruction file. Returns '' if missing — instruction files are ADDITIVE
@@ -768,9 +772,9 @@ async function runClarifyAndApprove(task, agent, runner) {
       // Was 1024, then 4096. Raised to match the coder/tester handlers because
       // this handler is single-shot: unlike them it never loops on tool results,
       // so the model has exactly one turn in which to emit BOTH its outcome tool
-      // and any action hook its instructions asked for. Budget spent on internal
+      // and any action its instructions asked for. Budget spent on internal
       // reasoning came out of that same turn, and a run that reached approve_task
-      // and stopped left the hook silently uncalled — the same model succeeding on
+      // and stopped left the action silently uncalled — the same model succeeding on
       // some runs and not others. More room is not a guarantee here, it just
       // removes one cause; the single-turn shape is the real constraint.
       max_tokens: 8192,
@@ -868,27 +872,27 @@ async function runClarifyAndApprove(task, agent, runner) {
       console.log(`[AgentRunner][${runner.id}][${taskId}] suggested abandon (out of scope)`);
       broadcastTask(db, taskId);
 
-    } else if (block.name === 'invoke_action_hook') {
+    } else if (block.name === 'invoke_action') {
       const { action, params } = block.input;
-      await runActionHook(action, params, task, agent);
-      console.log(`[AgentRunner][${runner.id}][${taskId}] invoked action hook "${action}"`);
+      await runAction(action, params, task, agent);
+      console.log(`[AgentRunner][${runner.id}][${taskId}] invoked action "${action}"`);
     }
   }
 
-  // The Planner gets a single API call, so its outcome tool AND any action hook its
+  // The Planner gets a single API call, so its outcome tool AND any action its
   // instructions asked for have to land in the same turn as parallel tool calls —
   // which models do inconsistently. Observed on real runs: the same model approving
-  // correctly and firing the hook on two runs out of three, with no other difference.
+  // correctly and firing the action on two runs out of three, with no other difference.
   // Every other capability loops on tool results and simply gets another chance; this
   // one has to be handed one explicitly.
   //
   // Deliberately bounded: one extra call, only when the instructions actually name a
-  // hook the agent then did not use. An ordinary planning run costs exactly what it
+  // action the agent then did not use. An ordinary planning run costs exactly what it
   // did before, and this cannot become a loop.
-  const calledHook = response.content.some(b => b.type === 'tool_use' && b.name === 'invoke_action_hook');
+  const calledAction = response.content.some(b => b.type === 'tool_use' && b.name === 'invoke_action');
   const outcomeFired = outcomeBlockOf(response);
-  const expectedHooks = hooksNamedIn(`${systemPrompt}\n${userMessage}`);
-  if (outcomeFired && !calledHook && expectedHooks.length) {
+  const expectedActions = actionsNamedIn(`${systemPrompt}\n${userMessage}`);
+  if (outcomeFired && !calledAction && expectedActions.length) {
     try {
       const toolResults = response.content
         .filter(b => b.type === 'tool_use')
@@ -903,21 +907,21 @@ async function runClarifyAndApprove(task, agent, runner) {
           { role: 'assistant', content: response.content },
           { role: 'user', content: [
             ...toolResults,
-            { type: 'text', text: 'Your instructions reference the action ' + expectedHooks.map(h => '_' + h + '_').join(', ') + ', which you have not invoked for this task. If the trigger condition in your instructions is met, invoke it now. If it does not apply, reply briefly saying so and call nothing.' },
+            { type: 'text', text: 'Your instructions reference the action ' + expectedActions.map(h => '_' + h + '_').join(', ') + ', which you have not invoked for this task. If the trigger condition in your instructions is met, invoke it now. If it does not apply, reply briefly saying so and call nothing.' },
           ] },
         ],
       }, { signal }), API_TIMEOUT_MS, 'API call');
       for (const block of followUp.content) {
-        // Only hooks are honoured here — the task outcome was already decided above,
+        // Only actions are honoured here — the task outcome was already decided above,
         // and a second outcome tool in this turn must not be allowed to overwrite it.
-        if (block.type === 'tool_use' && block.name === 'invoke_action_hook') {
-          await runActionHook(block.input.action, block.input.params, task, agent);
-          console.log(`[AgentRunner][${runner.id}][${taskId}] invoked action hook "${block.input.action}" on the follow-up turn`);
+        if (block.type === 'tool_use' && block.name === 'invoke_action') {
+          await runAction(block.input.action, block.input.params, task, agent);
+          console.log(`[AgentRunner][${runner.id}][${taskId}] invoked action "${block.input.action}" on the follow-up turn`);
         }
       }
     } catch (err) {
       // A failed follow-up must never undo a correctly-resolved task.
-      console.error(`[AgentRunner][${runner.id}][${taskId}] action-hook follow-up failed:`, err.message);
+      console.error(`[AgentRunner][${runner.id}][${taskId}] action follow-up failed:`, err.message);
     }
   }
 
@@ -944,6 +948,8 @@ async function runClarifyAndApprove(task, agent, runner) {
 // ---------------------------------------------------------------------------
 
 const CLIENT_DIR = path.join(PROJECT_ROOT, 'client');
+
+const COMMAND_SHELL = process.platform === 'win32' ? 'Windows cmd' : 'sh';
 
 const IMPLEMENTATION_TOOLS = [
   {
@@ -994,14 +1000,15 @@ const IMPLEMENTATION_TOOLS = [
   },
   {
     name: 'task_complete',
-    description: 'Call this when the work is done. The server builds the project first; if that fails you get the error back and continue. Otherwise it creates the PR and moves the task on.',
+    description: 'Call this when the work is done. The server builds the project with your build_command first; if that fails you get the error back and continue. Otherwise it creates the PR and moves the task on.',
     input_schema: {
       type: 'object',
       properties: {
         summary: { type: 'string', description: 'A short plain-language summary for a project manager: what changed and why, in terms of the task and the product. No file or function names unless the reader needs them; no code.' },
+        build_command: { type: 'string', description: `How this project is built, with anything needed before it such as installing packages. Follow your instructions or the project's README; otherwise use what is standard for this kind of project. It runs in ${COMMAND_SHELL}. Empty if the project has no build step.` },
         target_branch: { type: 'string', description: "The branch your work should go to. Only if your instructions name another than the project's main branch." }
       },
-      required: ['summary']
+      required: ['summary', 'build_command']
     }
   },
   {
@@ -1015,7 +1022,7 @@ const IMPLEMENTATION_TOOLS = [
       required: ['reason']
     }
   },
-  ACTION_HOOK_TOOL,
+  ACTION_TOOL,
 ];
 
 const BASH_FORBIDDEN = [
@@ -1037,41 +1044,42 @@ async function runBash(command, cwd = PROJECT_ROOT, timeout = 60000) {
       return { success: false, output: `BLOCKED: ${reason}` };
     }
   }
+  const run = execAsync(command, {
+    cwd,
+    env: { ...process.env, GIT_CEILING_DIRECTORIES: path.dirname(cwd) },
+    timeout,
+    maxBuffer: 2 * 1024 * 1024
+  });
+  const release = onStop(() => stopProcessTree(run.child));
   try {
-    const { stdout, stderr } = await execAsync(command, {
-      cwd,
-      env: { ...process.env, GIT_CEILING_DIRECTORIES: path.dirname(cwd) },
-      timeout,
-      maxBuffer: 2 * 1024 * 1024
-    });
+    const { stdout, stderr } = await run;
     return { success: true, output: [stdout, stderr ? `STDERR: ${stderr}` : ''].filter(Boolean).join('\n').trim() };
   } catch (err) {
     return { success: false, output: (err.stdout || '') + (err.stderr ? `\nSTDERR: ${err.stderr}` : '') || err.message };
+  } finally {
+    release();
+    throwIfStopped();
   }
 }
 
 
-const BUILD_TIMEOUT_MS = 180000;
 const BUILD_OUTPUT_MAX = 4000;
 const MAX_FAILED_BUILDS = 3;
 
-async function installDependencies(workDir) {
-  let pkg;
-  try { pkg = JSON.parse(fs.readFileSync(path.join(workDir, 'package.json'), 'utf8')); } catch { return { success: true }; }
-  const needsInstall = (pkg.dependencies || pkg.devDependencies) && !fs.existsSync(path.join(workDir, 'node_modules'));
-  if (!needsInstall) return { success: true };
-  const hasLock = fs.existsSync(path.join(workDir, 'package-lock.json'));
-  return runBash(hasLock ? 'npm ci' : 'npm install --no-package-lock', workDir, BUILD_TIMEOUT_MS);
+function commandBlocked(command) {
+  const forbidden = BASH_FORBIDDEN.find(({ pattern }) => pattern.test(command));
+  if (forbidden) return forbidden.reason;
+  const targets = pushTargets(command);
+  return !targets || targets.length ? 'Pushing is not allowed here.' : null;
 }
 
-async function checkBuild(workDir) {
-  let pkg;
-  try { pkg = JSON.parse(fs.readFileSync(path.join(workDir, 'package.json'), 'utf8')); } catch { return { success: true }; }
-  if (!pkg.scripts?.build) return { success: true };
-  const install = await installDependencies(workDir);
-  if (!install.success) return { success: false, output: install.output.slice(-BUILD_OUTPUT_MAX) };
-  const build = await runBash('npm run build', workDir, BUILD_TIMEOUT_MS);
-  return { success: build.success, output: build.output.slice(-BUILD_OUTPUT_MAX) };
+async function checkBuild(command, workDir, timeoutMs) {
+  if (!command) return { success: true, skipped: true };
+  const blocked = commandBlocked(command);
+  if (blocked) return { success: false, output: `BLOCKED: ${blocked}` };
+  const build = await runCommand(command, workDir, timeoutMs);
+  const stopped = build.timedOut ? `\nStopped after ${timeoutMs / 60000} minutes.` : '';
+  return { ...build, output: `${build.output.slice(-BUILD_OUTPUT_MAX)}${stopped}` };
 }
 
 function readFileFromDir(relPath, baseDir) {
@@ -1187,8 +1195,9 @@ async function runImplementInWorktree(task, agent, runner) {
   // real installs/builds/tests, can otherwise burn arbitrary time and tokens without
   // ever hitting MAX_ITERATIONS. Longer than the document handlers' 3-4 min since
   // this one runs genuine shell work (npm install/build/test), not just LLM writing.
-  const startedAt = Date.now();
+  let startedAt = Date.now();
   const MAX_DURATION_MS = 8 * 60 * 1000;
+  let buildCommand = '';
 
   for (let i = 0; i < MAX_ITERATIONS && !completed; i++) {
     if (Date.now() - startedAt > MAX_DURATION_MS) {
@@ -1235,7 +1244,12 @@ async function runImplementInWorktree(task, agent, runner) {
 
       let result;
 
-      if (block.name === 'task_complete') build = await checkBuild(workDir);
+      if (block.name === 'task_complete') {
+        buildCommand = String(block.input.build_command || '').trim() || buildCommand;
+        const buildStartedAt = Date.now();
+        build = await checkBuild(buildCommand, workDir, runner.max_build_minutes * 60000);
+        startedAt += Date.now() - buildStartedAt;
+      }
 
       if (block.name === 'bash') {
         console.log(`[AgentRunner][${runner.id}][${taskId}] bash: ${block.input.command}`);
@@ -1262,8 +1276,10 @@ async function runImplementInWorktree(task, agent, runner) {
         broadcastTask(db, taskId);
         result = { success: true };
 
-      } else if (block.name === 'task_complete' && !build.success && ++failedBuilds >= MAX_FAILED_BUILDS) {
-        sendToHumanAction(db, task, agent, runner, `The project still does not build after ${failedBuilds} attempts. The agent could not fix it.`);
+      } else if (block.name === 'task_complete' && !build.success && (build.missing || ++failedBuilds >= MAX_FAILED_BUILDS)) {
+        sendToHumanAction(db, task, agent, runner, build.missing
+          ? `The project could not be built: ${build.missing} is not installed on this machine.`
+          : `The project still does not build after ${failedBuilds} attempts. The agent could not fix it.`);
         const unfinished = captureWork(workDir, repo, startCommit);
         if (unfinished) {
           db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, message) VALUES (?, ?, ?, ?, ?)`)
@@ -1280,6 +1296,10 @@ async function runImplementInWorktree(task, agent, runner) {
 
       } else if (block.name === 'task_complete') {
         const { summary } = block.input;
+        if (build.skipped) {
+          db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, message) VALUES (?, ?, ?, ?, ?)`)
+            .run(uuidv4(), taskId, agent.id, 'note', 'The agent found no build step in this project, so nothing was built.');
+        }
         const target = (block.input.target_branch || branches?.main || '').replace(/^origin\//, '');
         const branch = worktreePath ? keepOnTaskBranch(workDir, branches) : null;
         if (branch) saveBranch();
@@ -1290,7 +1310,7 @@ async function runImplementInWorktree(task, agent, runner) {
         // (a plain local folder, or a repo with no origin) — that is a fact about
         // the target, not a policy decision. Separately the effect gate may forbid
         // it for this run. Either way the branches below still execute: the
-        // auto-merge → Testing vs. park-in-Human-Action split is real pipeline
+        // auto-merge → Verifying vs. park-in-Human-Action split is real pipeline
         // behaviour and a coding benchmark exists to exercise it.
         const prAllowed = canPush && !pushedDirectly && shouldPerform(db, task, PR_CREATE, EXTERNAL);
         if (!repo.hasRemote) {
@@ -1319,16 +1339,16 @@ async function runImplementInWorktree(task, agent, runner) {
 
         if (pushedDirectly) {
           db.prepare('UPDATE tasks SET progress = 100, column_id = ?, requires_human_action = 0, human_action_reason = NULL WHERE id = ?')
-            .run('col_testing', taskId);
+            .run('col_verifying', taskId);
           db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, message) VALUES (?, ?, ?, ?, ?)`)
             .run(uuidv4(), taskId, agent.id, 'pr_created', `Pushed straight to ${target}, without a pull request.`);
           db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, from_column, to_column, message) VALUES (?, ?, ?, ?, ?, ?, ?)`)
-            .run(uuidv4(), taskId, agent.id, 'moved', 'col_inprogress', 'col_testing', `Pushed to ${target} — moved to Testing`);
-        } else if (task.auto_complete && pr && mergeEnabled) {
-          // Auto-complete: merge PR immediately, move straight to Testing.
+            .run(uuidv4(), taskId, agent.id, 'moved', 'col_inprogress', 'col_verifying', `Pushed to ${target} — moved to Verifying`);
+        } else if (task.auto_complete && pr && mergeEnabled && !isStopped()) {
+          // Auto-complete: merge PR immediately, move straight to Verifying.
           // Merging is the one irreversible step in this flow — a benchmark must
           // never land probe code on a shared branch — so when suppressed it is recorded
-          // and reported as merged, keeping the Testing transition exercised.
+          // and reported as merged, keeping the Verifying transition exercised.
           let merged;
           if (prAllowed && pr.number && shouldPerform(db, task, PR_MERGE, EXTERNAL)) {
             merged = await mergeGithubPr(pr.number, repoPath);
@@ -1336,14 +1356,14 @@ async function runImplementInWorktree(task, agent, runner) {
             recordEffect(db, taskId, agent.id, PR_MERGE, `merge PR for ${taskId} into ${target || 'the project'}`);
             merged = true;
           }
-          const targetCol = merged ? 'col_testing' : 'col_humanaction';
+          const targetCol = merged ? 'col_verifying' : 'col_humanaction';
           const reason = merged ? null : 'Auto-merge failed — please review and merge manually';
           db.prepare('UPDATE tasks SET progress = 100, column_id = ?, pr_url = ?, requires_human_action = ?, human_action_reason = ? WHERE id = ?')
             .run(targetCol, pr_url, merged ? 0 : 1, reason, taskId);
           db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, message) VALUES (?, ?, ?, ?, ?)`)
             .run(uuidv4(), taskId, agent.id, 'pr_created', `PR created and ${merged ? 'auto-merged' : 'merge failed'}: ${pr_url}`);
           db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, from_column, to_column, message) VALUES (?, ?, ?, ?, ?, ?, ?)`)
-            .run(uuidv4(), taskId, agent.id, 'moved', 'col_inprogress', targetCol, merged ? 'Auto-completed — moved to Testing' : 'Auto-merge failed — moved to Human Action');
+            .run(uuidv4(), taskId, agent.id, 'moved', 'col_inprogress', targetCol, merged ? 'Auto-completed — moved to Verifying' : 'Auto-merge failed — moved to Human Action');
           console.log(`[AgentRunner][${runner.id}][${taskId}] auto-complete. merged=${merged} PR: ${pr_url}`);
         } else {
           // Manual review: park in Human Action
@@ -1356,6 +1376,7 @@ async function runImplementInWorktree(task, agent, runner) {
           console.log(`[AgentRunner][${runner.id}][${taskId}] awaiting review. PR: ${pr_url || 'creation failed'}`);
           notifyHumanActionMembers(db, taskId, 'PR ready for review').catch(() => {});
         }
+        settleOwner(db, taskId, task.column_id);
         broadcastTask(db, taskId);
         const changed = captureWork(workDir, repo, startCommit);
         if (changed) {
@@ -1376,12 +1397,12 @@ async function runImplementInWorktree(task, agent, runner) {
         completed = true; // stop the loop; human must resume
         result = { success: true };
 
-      } else if (block.name === 'invoke_action_hook' && build && !build.success) {
+      } else if (block.name === 'invoke_action' && build && !build.success) {
         result = { error: 'Not performed: the project does not build, so the task is not complete.' };
 
-      } else if (block.name === 'invoke_action_hook') {
+      } else if (block.name === 'invoke_action') {
         const { action, params } = block.input;
-        result = await runActionHook(action, params, task, agent);
+        result = await runAction(action, params, task, agent);
       }
 
       toolResults.push({
@@ -1409,50 +1430,40 @@ async function runImplementInWorktree(task, agent, runner) {
 const TESTING_TOOLS = [
   { name: 'bash', description: 'Run a shell command in the project.', input_schema: { type: 'object', properties: { command: { type: 'string' } }, required: ['command'] } },
   { name: 'read_file', description: 'Read a file.', input_schema: { type: 'object', properties: { path: { type: 'string', description: 'Relative to the project root' } }, required: ['path'] } },
+  {
+    name: 'run_tests',
+    description: `Run the project's tests. The server runs the command in ${COMMAND_SHELL} and stops it when the time is up. Call it once per kind of test if the project separates them.`,
+    input_schema: {
+      type: 'object',
+      properties: {
+        label: { type: 'string', description: 'What these tests are, in plain words, such as "Unit tests" or "All tests".' },
+        command: { type: 'string', description: 'The test command. It must end by itself, so no watch mode.' },
+        setup: { type: 'string', description: 'A command to run first if the tests need it, such as installing packages.' },
+        folder: { type: 'string', description: "Folder to run in, relative to the project root. Leave out for the root." },
+        max_minutes: { type: 'number', description: 'Only if your instructions set a shorter time limit.' },
+      },
+      required: ['label', 'command'],
+    },
+  },
   { name: 'write_file', description: 'Write a file.', input_schema: { type: 'object', properties: { path: { type: 'string', description: 'Relative to the project root' }, content: { type: 'string', description: 'Full file content' } }, required: ['path', 'content'] } },
   { name: 'task_log', description: 'Post a short progress note.', input_schema: { type: 'object', properties: { message: { type: 'string' }, progress: { type: 'number', description: '0-100' } }, required: ['message'] } },
-  { name: 'task_complete', description: 'Finish with your verdict.', input_schema: { type: 'object', properties: { passed: { type: 'boolean' }, summary: { type: 'string', description: 'At most three plain sentences: the outcome and the next step.' } }, required: ['passed', 'summary'] } },
+  { name: 'task_complete', description: 'Finish with your verdict.', input_schema: { type: 'object', properties: { passed: { type: 'boolean' }, summary: { type: 'string', description: 'At most three plain sentences: the outcome and the next step.' }, tests_total: { type: 'number', description: 'How many tests ran, read from the output of all runs. 0 if the output shows that no tests ran. Leave out if it does not say.' }, tests_passed: { type: 'number', description: 'How many of them passed.' }, not_run: { type: 'string', description: 'Only the names of tests that exist but were not run, such as end-to-end tests. Leave out if there are none.' } }, required: ['passed', 'summary'] } },
   { name: 'request_human', description: 'Stop and ask a person for help.', input_schema: { type: 'object', properties: { reason: { type: 'string', description: 'One or two sentences: what is missing and what decision is needed.' } }, required: ['reason'] } },
-  ACTION_HOOK_TOOL,
+  ACTION_TOOL,
 ];
 
 
-// Everything a test run would otherwise fetch one API round-trip at a time — the test
-// command's result, the file list, the relevant source — gathered in code up front, so
-// the model can usually answer in one or two calls instead of ten or twenty.
-const PREP_SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'build', 'coverage', '.next', '.vite']);
-const PREP_CODE_EXT = /\.(jsx?|tsx?|mjs|cjs|py|vue|svelte)$/;
+// What a test run would otherwise fetch one API round-trip at a time — the README, the
+// file list, the relevant source — gathered in code up front, so the model can answer in
+// a few calls instead of ten or twenty.
+const PREP_SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'build', 'coverage', '.next', '.vite', 'bin', 'obj', 'target', 'vendor', 'venv', '__pycache__']);
+const PREP_CODE_EXT = /\.(jsx?|tsx?|mjs|cjs|py|vue|svelte|cs|fs|vb|java|kt|go|rs|rb|php|swift|c|cc|cpp|h|hpp)$/;
 const PREP_SOURCE_BUDGET = 6000;
-const PREP_TEST_OUTPUT_MAX = 4000;
-const PREP_IS_TEST = /(^|\/)(tests?|__tests__)\/|\.(test|spec)\./;
+const PREP_README_MAX = 6000;
+const TEST_OUTPUT_START = 1500;
+const TEST_OUTPUT_END = 5500;
+const PREP_IS_TEST = /(^|\/)([^/]*\.)?(tests?|__tests__)\/|\.(test|spec)\./i;
 const PREP_IS_CONFIG = /(^|\/)[^/]*\.config\.[^/]+$/;
-const PREP_TEST_TYPES = [
-  { script: 'test:unit', label: 'Unit' },
-  { script: 'test:integration', label: 'Integration' },
-];
-const PREP_OUT_OF_SCOPE_SCRIPT = /^test:(e2e|system)\b/;
-
-// Test runner output is mostly noise for a verdict — timings, stack frames, file URLs.
-// Keep each test's pass/fail line, a failure's message and expected/actual, and the
-// totals. Non-TAP output (jest, vitest, pytest…) just loses its stack frames.
-function compactTestOutput(output) {
-  const lines = output.split('\n');
-  if (!lines.some(l => /^\s*(not )?ok \d+/.test(l))) {
-    return lines.filter(l => !/^\s+at\s/.test(l)).join('\n');
-  }
-  const keep = [];
-  let inMessage = false;
-  for (const line of lines) {
-    const t = line.trim();
-    if (/^(not )?ok \d+/.test(t)) { keep.push(t); inMessage = false; }
-    else if (/^# (tests|suites|pass|fail|cancelled|skipped|todo)\b/.test(t)) keep.push(t);
-    else if (/^error:/.test(t)) { keep.push(`    ${t}`); inMessage = true; }
-    else if (/^(expected|actual):/.test(t)) { keep.push(`    ${t}`); inMessage = false; }
-    else if (/^[A-Za-z_]+:/.test(t) || t === '---' || t === '...') inMessage = false;
-    else if (inMessage && t) keep.push(`      ${t}`);
-  }
-  return keep.join('\n');
-}
 
 function listProjectFiles(root, rel = '', out = []) {
   let entries;
@@ -1466,39 +1477,24 @@ function listProjectFiles(root, rel = '', out = []) {
   return out;
 }
 
-async function prepareTestContext(workDir, task) {
-  const sections = ['## Already done for you'];
-
-  let scripts = {};
-  try { scripts = JSON.parse(fs.readFileSync(path.join(workDir, 'package.json'), 'utf8')).scripts || {}; } catch {}
-  const typed = PREP_TEST_TYPES.filter(t => scripts[t.script]);
-  const runs = typed.length
-    ? typed.map(t => ({ label: t.label, command: `npm run ${t.script}` }))
-    : (scripts.test && !/no test specified/.test(scripts.test) ? [{ label: null, command: 'npm test' }] : []);
-  const outputMax = Math.floor(PREP_TEST_OUTPUT_MAX / Math.max(runs.length, 1));
-  for (const r of runs) {
-    const run = await runBash(r.command, workDir);
-    r.success = run.success;
-    r.counts = countTests(run.output);
-    const compact = compactTestOutput(run.output);
-    const output = compact.length > outputMax
-      ? `…[earlier output cut]\n${compact.slice(-outputMax)}` : compact;
-    sections.push(`### ${r.label ? `${r.label} tests` : 'Test run'}: \`${r.command}\` (${run.success ? 'exit 0 — passed' : 'non-zero exit — failures or errors'})\n\`\`\`\n${output}\n\`\`\``);
-  }
-  if (!runs.length) {
-    sections.push('### Test run\nNo tests were run: this project has no test command in package.json. Run its tests yourself if it has any.');
-  }
-  const outOfScope = Object.keys(scripts).filter(s => PREP_OUT_OF_SCOPE_SCRIPT.test(s));
-  if (outOfScope.length) {
-    sections.push(`### Not run\n${outOfScope.map(s => `\`npm run ${s}\``).join(', ')} — end-to-end/system tests need a running environment and are outside this run.`);
-  }
-
+function prepareTestContext(workDir, task, { withSource, isCopy }) {
+  const sections = [
+    '## Already read for you',
+    isCopy
+      ? 'You work in a fresh copy of the project, without installed packages or build output.'
+      : "You work in the project's own folder. Install packages only if they are missing.",
+  ];
   const files = listProjectFiles(workDir);
-  sections.push(`### Project files\n${files.join('\n')}`);
+  const readme = files.find(f => /^readme(\.[a-z]+)?$/i.test(f));
+  sections.push(readme
+    ? `### ${readme}\n${clipToolResult(readFileFromDir(readme, workDir), PREP_README_MAX)}`
+    : '### README\nThis project has no README.');
+  sections.push(`### Project files\n${files.join('\n') || '(the folder is empty)'}`);
+  if (!withSource) return sections.join('\n\n');
 
   // Source most likely to matter first: files the task text names, then other source,
-  // until the budget is spent. Test files and config are left out — the test run above
-  // already says what the tests check and what failed. Anything left out can be read.
+  // until the budget is spent. Test files and config are left out. Anything left out can
+  // be read.
   const taskText = `${task.title} ${task.description || ''} ${task.acceptance_criteria || ''}`;
   const code = files.filter(f => PREP_CODE_EXT.test(f) && !PREP_IS_TEST.test(f) && !PREP_IS_CONFIG.test(f));
   const named = code.filter(f => taskText.includes(path.basename(f)));
@@ -1516,22 +1512,55 @@ async function prepareTestContext(workDir, task) {
   }
   if (included.length) sections.push(`### Source (${included.length} of ${code.length} code files — read others only if you need them)\n${included.join('\n\n')}`);
 
-  const ran = runs.filter(r => !(r.success && r.counts?.passed === 0));
-  return {
-    text: sections.join('\n\n'),
-    runs: ran,
-    result: describeTestResult({ runs: ran, types: PREP_TEST_TYPES, skippedE2e: outOfScope.length > 0 }),
-  };
+  return sections.join('\n\n');
 }
 
-const SCRIPT_VERDICT_TOOLS = new Set(['read_file', 'task_complete', 'invoke_action_hook']);
+function clipTestOutput(output) {
+  if (output.length <= TEST_OUTPUT_START + TEST_OUTPUT_END) return output;
+  return `${output.slice(0, TEST_OUTPUT_START)}\n…[output cut]\n${output.slice(-TEST_OUTPUT_END)}`;
+}
+
+async function runProjectTests(input, workDir, runs, limitMs) {
+  const { label, command, setup, folder = '.', max_minutes } = input;
+  const cwd = path.resolve(workDir, folder);
+  const rel = path.relative(workDir, cwd);
+  if (rel.startsWith('..') || path.isAbsolute(rel) || !fs.existsSync(cwd)) return { error: 'Folder not found in the project.' };
+  if (!command?.trim()) return { error: 'A test command is needed.' };
+  const blocked = commandBlocked(`${setup || ''}\n${command}`);
+  if (blocked) return { error: `BLOCKED: ${blocked}` };
+
+  const left = limitMs - runs.reduce((sum, run) => sum + run.usedMs, 0);
+  if (left <= 0) return { error: 'The time for running tests is used up. Finish with task_complete.' };
+  const allowed = max_minutes > 0 ? Math.min(max_minutes * 60000, left) : left;
+  const run = { label: String(label || 'Tests').trim().replace(/[.:]+$/, ''), command, cwd, limitMs: allowed };
+  const startedAt = Date.now();
+  let result = setup?.trim() ? await runCommand(setup, cwd, allowed, TEST_ENV) : { success: true };
+  if (!result.success) run.setupFailed = true;
+  else {
+    run.setupDone = !!setup?.trim();
+    result = await runCommand(command, cwd, Math.max(1000, allowed - (Date.now() - startedAt)), TEST_ENV);
+  }
+  run.usedMs = Date.now() - startedAt;
+  Object.assign(run, { success: result.success, timedOut: result.timedOut, missing: result.missing });
+  if (setup?.trim()) runs.filter(r => r.command === command && r.cwd === cwd && !r.setupDone).forEach(r => { r.replaced = true; });
+  runs.push(run);
+
+  const status = run.timedOut ? 'stopped: out of time'
+    : run.missing ? `could not run: ${run.missing} is not installed on this machine`
+    : run.setupFailed ? 'could not run: setup failed'
+    : run.success ? 'passed' : 'failed';
+  return { status, output: clipTestOutput(result.output) };
+}
+
+const TEST_ENV = { CI: 'true' };
+const SCRIPT_VERDICT_TOOLS = new Set(['read_file', 'run_tests', 'task_complete', 'request_human', 'invoke_action']);
 
 function recordTestsPassed(db, task, agent, runner, summary) {
   db.prepare('UPDATE tasks SET progress = 100, column_id = ? WHERE id = ?').run('col_humanaction', task.id);
   db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, message) VALUES (?, ?, ?, ?, ?)`)
     .run(uuidv4(), task.id, agent.id, 'tests_passed', summary);
   db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, from_column, to_column, message) VALUES (?, ?, ?, ?, ?, ?, ?)`)
-    .run(uuidv4(), task.id, agent.id, 'moved', 'col_testing', 'col_humanaction', 'Tests passed — ready for human sign-off');
+    .run(uuidv4(), task.id, agent.id, 'moved', 'col_verifying', 'col_humanaction', 'Tests passed — ready for human sign-off');
   console.log(`[AgentRunner][${runner.id}][${task.id}] tests passed → Human Action (awaiting sign-off)`);
   notifyHumanActionMembers(db, task.id, 'Tests passed — ready for sign-off').catch(() => {});
   broadcastTask(db, task.id);
@@ -1557,7 +1586,7 @@ async function runTestWithRetry(task, agent, runner) {
   if (!linkCheck.ok) return;
   const repoPath = path.join(PROJECT_ROOT, linkCheck.clientPath);
   const checkout = await checkoutForTesting(task, repoPath);
-  if (!checkout) return runTests(task, agent, runner, linkCheck.subscriptionId, repoPath);
+  if (!checkout) return runTests(task, agent, runner, linkCheck.subscriptionId, repoPath, { isCopy: false });
 
   const db = getDb();
   const note = (message) => db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, message) VALUES (?, ?, ?, ?, ?)`)
@@ -1565,12 +1594,7 @@ async function runTestWithRetry(task, agent, runner) {
   const newTests = [];
   try {
     note("Testing the code from this task's own branch.");
-    const install = await installDependencies(checkout.dir);
-    if (!install.success) {
-      console.error('[AgentRunner] npm install failed:', install.output);
-      throw new Error("the project's packages could not be installed, so no tests were run. Run npm install in the project to see why.");
-    }
-    await runTests(task, agent, runner, linkCheck.subscriptionId, checkout.dir, newTests);
+    await runTests(task, agent, runner, linkCheck.subscriptionId, checkout.dir, { isCopy: true, newTests });
   } finally {
     try {
       saveNewTests(task, checkout, newTests);
@@ -1582,17 +1606,15 @@ async function runTestWithRetry(task, agent, runner) {
   }
 }
 
-async function runTests(task, agent, runner, subscriptionId, workDir, newTests = []) {
+async function runTests(task, agent, runner, subscriptionId, workDir, { isCopy, newTests = [] }) {
   const db = getDb();
   const taskId = task.id;
   const systemPrompt = buildSystemPrompt(agent, runner, subscriptionId, task.project_id);
 
-  const prepared = await prepareTestContext(workDir, task);
   const scriptsDecide = !!runner.verdict_from_scripts;
-  const testsFound = prepared.runs.length > 0;
-  const scriptsPassed = testsFound && prepared.runs.every(r => r.success);
-  const scriptsFailed = testsFound && !scriptsPassed;
-  const resultPrefix = scriptsDecide ? `${prepared.result} ` : '';
+  const testLimitMs = runner.max_test_minutes * 60000;
+  const runs = [];
+  const resultSoFar = () => (runs.length ? `${testOutcome(runs).text} ` : '');
 
   const initialPrompt = [
     `## Your Assigned Task`,
@@ -1604,10 +1626,9 @@ async function runTests(task, agent, runner, subscriptionId, workDir, newTests =
     `Priority: ${task.priority} | Complexity: ${task.complexity}`,
     taskHistory(db, task.id),
     ``,
-    scriptsDecide ? `## Test result\n${prepared.result}\n` : '',
-    !scriptsDecide || scriptsFailed ? prepared.text : '',
+    prepareTestContext(workDir, task, { withSource: !scriptsDecide, isCopy }),
     ``,
-    loadRunnerPrompt(scriptsDecide ? 'test-result' : 'test-with-retry'),
+    loadRunnerPrompt(scriptsDecide ? 'run-tests' : 'test-with-retry'),
   ].filter(Boolean).join('\n');
   const tools = scriptsDecide
     ? getToolSet(runner).filter(t => SCRIPT_VERDICT_TOOLS.has(t.name))
@@ -1621,12 +1642,12 @@ async function runTests(task, agent, runner, subscriptionId, workDir, newTests =
   // verify_document already close (see produce_document's comment). Shorter than
   // the Coder's 8 min: this handler runs an existing suite or writes a small,
   // targeted test file, not a full feature implementation.
-  const startedAt = Date.now();
+  let startedAt = Date.now();
   const MAX_DURATION_MS = 5 * 60 * 1000;
 
   for (let i = 0; i < MAX_ITERATIONS && !completed; i++) {
     if (Date.now() - startedAt > MAX_DURATION_MS) {
-      const reason = `${resultPrefix}Exceeded ${MAX_DURATION_MS / 1000}s without completing — likely a stuck generation or a task too large for one pass.`;
+      const reason = `${resultSoFar()}Exceeded ${MAX_DURATION_MS / 1000}s without completing — likely a stuck generation or a task too large for one pass.`;
       sendToHumanAction(db, task, agent, runner, reason);
       completed = true;
       break;
@@ -1647,7 +1668,7 @@ async function runTests(task, agent, runner, subscriptionId, workDir, newTests =
         messages,
       }, { signal }), API_TIMEOUT_MS, 'API call');
     } catch (err) {
-      err.resultPrefix = resultPrefix;
+      err.resultPrefix = resultSoFar();
       throw err;
     }
 
@@ -1677,6 +1698,14 @@ async function runTests(task, agent, runner, subscriptionId, workDir, newTests =
         result = writeFileSafe(block.input.path, block.input.content, runner.capability, workDir, { subscriptionId, projectId: task.project_id });
         if (!result.error) newTests.push(block.input.path);
 
+      } else if (block.name === 'run_tests') {
+        const testsStartedAt = Date.now();
+        result = await runProjectTests(block.input, workDir, runs, testLimitMs);
+        startedAt += Date.now() - testsStartedAt;
+        db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, message) VALUES (?, ?, ?, ?, ?)`)
+          .run(uuidv4(), taskId, agent.id, 'note', `Ran the tests with "${block.input.command}": ${result.status || result.error}.`);
+        broadcastTask(db, taskId);
+
       } else if (block.name === 'task_log') {
         const { progress, message } = block.input;
         if (progress !== undefined) {
@@ -1689,9 +1718,12 @@ async function runTests(task, agent, runner, subscriptionId, workDir, newTests =
         result = { success: true };
 
       } else if (block.name === 'task_complete') {
-        const summary = `${resultPrefix}${block.input.summary || ''}`.trim();
-        const passed = scriptsDecide ? scriptsPassed : block.input.passed;
-        if (scriptsDecide && !testsFound) {
+        const { tests_total: total, tests_passed, not_run: notRun } = block.input;
+        const outcome = testOutcome(runs, { total, passed: tests_passed, notRun });
+        const noResult = outcome.verdict === 'none';
+        const summary = `${scriptsDecide || noResult ? `${outcome.text} ` : ''}${block.input.summary || ''}`.trim();
+        const passed = scriptsDecide ? outcome.verdict === 'passed' : block.input.passed && !!runs.at(-1)?.success;
+        if (noResult) {
           sendToHumanAction(db, task, agent, runner, summary);
         } else if (passed) {
           recordTestsPassed(db, task, agent, runner, summary);
@@ -1703,7 +1735,7 @@ async function runTests(task, agent, runner, subscriptionId, workDir, newTests =
           db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, message) VALUES (?, ?, ?, ?, ?)`)
             .run(uuidv4(), taskId, agent.id, 'tests_failed', failReason);
           db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, from_column, to_column, message) VALUES (?, ?, ?, ?, ?, ?, ?)`)
-            .run(uuidv4(), taskId, agent.id, 'moved', 'col_testing', 'col_humanaction', 'Tests failed — moved to Human Action');
+            .run(uuidv4(), taskId, agent.id, 'moved', 'col_verifying', 'col_humanaction', 'Tests failed — moved to Human Action');
           console.log(`[AgentRunner][${runner.id}][${taskId}] tests failed → Human Action`);
           notifyHumanActionMembers(db, taskId, failReason).catch(() => {});
         }
@@ -1712,7 +1744,7 @@ async function runTests(task, agent, runner, subscriptionId, workDir, newTests =
         result = { success: true };
 
       } else if (block.name === 'request_human') {
-        const { reason } = block.input;
+        const reason = `${resultSoFar()}${block.input.reason}`;
         db.prepare('UPDATE tasks SET column_id = ?, requires_human_action = 1, human_action_reason = ? WHERE id = ?')
           .run('col_humanaction', reason, taskId);
         db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, message) VALUES (?, ?, ?, ?, ?)`)
@@ -1723,9 +1755,9 @@ async function runTests(task, agent, runner, subscriptionId, workDir, newTests =
         completed = true;
         result = { success: true };
 
-      } else if (block.name === 'invoke_action_hook') {
+      } else if (block.name === 'invoke_action') {
         const { action, params } = block.input;
-        result = await runActionHook(action, params, task, agent);
+        result = await runAction(action, params, task, agent);
       }
 
       toolResults.push({
@@ -1741,7 +1773,7 @@ async function runTests(task, agent, runner, subscriptionId, workDir, newTests =
   }
 
   // Fell out of the loop with no outcome tool called — do not leave this silent.
-  if (!completed) escalateStalled(task, agent, runner, { resultPrefix });
+  if (!completed) escalateStalled(task, agent, runner, { resultPrefix: resultSoFar() });
 }
 
 // Every tool-loop handler can fall out of its loop without the agent ever calling
@@ -1877,7 +1909,7 @@ const PRODUCING_TOOLS = [
       required: ['reason']
     }
   },
-  ACTION_HOOK_TOOL,
+  ACTION_TOOL,
 ];
 
 // The model has no clock — a default filename convention that embeds "the current
@@ -2033,9 +2065,9 @@ async function runProduceDocument(task, agent, runner) {
         completed = true;
         result = { success: true };
 
-      } else if (block.name === 'invoke_action_hook') {
+      } else if (block.name === 'invoke_action') {
         const { action, params } = block.input;
-        result = await runActionHook(action, params, task, agent);
+        result = await runAction(action, params, task, agent);
       }
 
       toolResults.push({
@@ -2131,7 +2163,7 @@ const VERIFYING_TOOLS = [
       required: ['reason']
     }
   },
-  ACTION_HOOK_TOOL,
+  ACTION_TOOL,
 ];
 
 async function runVerifyDocument(task, agent, runner) {
@@ -2266,11 +2298,14 @@ async function runVerifyDocument(task, agent, runner) {
           db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, message) VALUES (?, ?, ?, ?, ?)`)
             .run(uuidv4(), taskId, agent.id, 'verification_passed', summary);
           db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, from_column, to_column, message) VALUES (?, ?, ?, ?, ?, ?, ?)`)
-            .run(uuidv4(), taskId, agent.id, 'moved', 'col_testing', 'col_done', 'Document verified — task complete');
+            .run(uuidv4(), taskId, agent.id, 'moved', 'col_verifying', 'col_done', 'Document verified — task complete');
           console.log(`[AgentRunner][${runner.id}][${taskId}] verification passed → Done`);
         } else {
           const newRetryCount = retryCount + 1;
-          const producer = findAgentWithCapability(db, task.project_id, 'perm_producing');
+          const worker = previousWorker(db, task, 'col_inprogress');
+          const canRevise = worker?.user_id || (worker && findRunner(getAgentCapability(db.prepare('SELECT * FROM agents WHERE id = ?').get(worker.agent_id)), 'col_inprogress'));
+          const fallback = canRevise ? null : findAgentWithCapability(db, task.project_id, 'perm_producing');
+          const producer = canRevise ? worker : fallback && { agent_id: fallback.id, user_id: null, allowed_effects: null, name: fallback.name };
           if (newRetryCount > MAX_RETRIES || !producer) {
             const maxRetryReason = producer
               ? `Verification failed after ${newRetryCount} attempts: ${summary}`
@@ -2281,7 +2316,7 @@ async function runVerifyDocument(task, agent, runner) {
             db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, message) VALUES (?, ?, ?, ?, ?)`)
               .run(uuidv4(), taskId, agent.id, 'verification_failed', maxRetryReason);
             db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, from_column, to_column, message) VALUES (?, ?, ?, ?, ?, ?, ?)`)
-              .run(uuidv4(), taskId, agent.id, 'moved', 'col_testing', 'col_humanaction', 'Verification failed — moved to Human Action');
+              .run(uuidv4(), taskId, agent.id, 'moved', 'col_verifying', 'col_humanaction', 'Verification failed — moved to Human Action');
             console.log(`[AgentRunner][${runner.id}][${taskId}] max retries → Human Action`);
             notifyHumanActionMembers(db, taskId, maxRetryReason).catch(() => {});
           } else {
@@ -2290,14 +2325,15 @@ async function runVerifyDocument(task, agent, runner) {
             // the verifier (who just failed it) meant nothing could ever pick this
             // back up automatically; it showed as "Unassigned" in the UI since the
             // verifier has no access to col_inprogress.
-            db.prepare('UPDATE tasks SET progress = 100, column_id = ?, metadata = ?, assigned_agent_id = ? WHERE id = ?')
-              .run('col_inprogress', newMeta, producer.id, taskId);
+            db.prepare('UPDATE tasks SET progress = 100, column_id = ?, metadata = ?, assigned_agent_id = ?, assigned_user_id = ?, allowed_effects = ? WHERE id = ?')
+              .run('col_inprogress', newMeta, producer.agent_id, producer.user_id, producer.allowed_effects, taskId);
             db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, message) VALUES (?, ?, ?, ?, ?)`)
               .run(uuidv4(), taskId, agent.id, 'verification_failed', `Verification failed (retry ${newRetryCount}/${MAX_RETRIES}): ${summary}`);
             db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, from_column, to_column, message) VALUES (?, ?, ?, ?, ?, ?, ?)`)
-              .run(uuidv4(), taskId, agent.id, 'moved', 'col_testing', 'col_inprogress', 'Verification failed — sent back to In Progress');
+              .run(uuidv4(), taskId, agent.id, 'moved', 'col_verifying', 'col_inprogress', `Verification failed — sent back to ${producer.name} in In Progress`);
             console.log(`[AgentRunner][${runner.id}][${taskId}] verification failed → In Progress (retry ${newRetryCount})`);
-            triggerRunner(taskId);
+            if (producer.agent_id) triggerRunner(taskId);
+            else if (runModeOf(db, task) !== BENCHMARK) createNotification(producer.user_id, 'task_assigned', 'Task sent back to you', `"${task.title}" — ${summary}`, `?task=${taskId}`);
           }
         }
         broadcastTask(db, taskId);
@@ -2316,9 +2352,9 @@ async function runVerifyDocument(task, agent, runner) {
         completed = true;
         result = { success: true };
 
-      } else if (block.name === 'invoke_action_hook') {
+      } else if (block.name === 'invoke_action') {
         const { action, params } = block.input;
-        result = await runActionHook(action, params, task, agent);
+        result = await runAction(action, params, task, agent);
       }
 
       toolResults.push({
@@ -2362,29 +2398,6 @@ function getToolSet(runner) {
   return set;
 }
 
-// ── Placeholder handler ───────────────────────────────────────────────────────
-// Used by capabilities that are declared in runners.json but have no real
-// handler yet. Logs the dispatch, moves the task to Human Action, and notifies
-// humans so the stall is visible rather than silent.
-async function runPlaceholder(task, agent, runner) {
-  const db = getDb();
-  const taskId = task.id;
-  const cap = runnersRegistry.capabilities.find(c => c.id === runner.capability);
-  const capLabel = cap?.label || runner.capability;
-  const reason = `${capLabel} capability has no handler implemented yet — needs human attention`;
-
-  db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, message) VALUES (?, ?, ?, ?, ?)`)
-    .run(uuidv4(), taskId, agent.id, 'note', `Agent dispatched — ${capLabel} has no handler implemented yet`);
-  db.prepare(`UPDATE tasks SET column_id = 'col_humanaction', requires_human_action = 1, human_action_reason = ? WHERE id = ?`)
-    .run(reason, taskId);
-  db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, from_column, to_column, message) VALUES (?, ?, ?, ?, ?, ?, ?)`)
-    .run(uuidv4(), taskId, agent.id, 'moved', task.column_id, 'col_humanaction', reason);
-
-  console.log(`[AgentRunner][${runner.id}][${taskId}] placeholder — ${capLabel} has no handler`);
-  notifyHumanActionMembers(db, taskId, reason).catch(() => {});
-  broadcastTask(db, taskId);
-}
-
 async function runImplementation(task, agent, runner) {
   const db = getDb();
   try {
@@ -2413,13 +2426,13 @@ const HANDLERS = {
   test_with_retry: runTestWithRetry,
   produce_document: runProduceDocument,
   verify_document: runVerifyDocument,
-  placeholder: runPlaceholder,
 };
 
 function stopOnError(task, agent, runner, err) {
   const db = getDb();
   console.error(`[AgentRunner][${runner.id}][${task.id}] stopped:`, err);
-  const reason = `${err?.resultPrefix || ''}${stopReason(err)}`;
+  const stoppedBy = err?.isStopped ? usageStore.getStore().signal.reason : null;
+  const reason = stoppedBy ? `Stopped by ${stoppedBy}` : `${err?.resultPrefix || ''}${stopReason(err)}`;
   const current = db.prepare('SELECT column_id, pm_approval_status, pm_pending_question FROM tasks WHERE id = ?').get(task.id);
   if (!current) return;
   const planning = runner.capability === 'perm_planning';
@@ -2432,7 +2445,36 @@ function stopOnError(task, agent, runner, err) {
     return;
   }
   if (planning) db.prepare('UPDATE tasks SET pm_approval_status = NULL, assigned_agent_id = NULL WHERE id = ?').run(task.id);
+  if (stoppedBy) {
+    db.prepare('INSERT INTO task_logs (id, task_id, agent_id, action, message) VALUES (?, ?, ?, ?, ?)')
+      .run(uuidv4(), task.id, agent.id, 'run_stopped', reason);
+    return;
+  }
   sendToHumanAction(db, task, agent, runner, reason);
+}
+
+const running = new Map();
+const isRunning = taskId => running.has(taskId);
+
+const STOP_WAIT_MS = 10000;
+
+async function stopRun(taskId, byName) {
+  const runs = [...(running.get(taskId) || [])];
+  runs.forEach(run => run.controller.abort(byName));
+  await Promise.race([Promise.all(runs.map(run => run.ended)), new Promise(resolve => setTimeout(resolve, STOP_WAIT_MS))]);
+}
+
+function trackRun(taskId) {
+  const run = { controller: new AbortController() };
+  run.ended = new Promise(resolve => { run.end = resolve; });
+  running.set(taskId, (running.get(taskId) || new Set()).add(run));
+  return run;
+}
+
+function endRun(taskId, run) {
+  const runs = running.get(taskId);
+  runs.delete(run);
+  if (!runs.size) running.delete(taskId);
 }
 
 async function dispatch(taskId) {
@@ -2477,13 +2519,23 @@ async function dispatch(taskId) {
 
   const handler = HANDLERS[runner.handler];
   const meter = newUsageMeter(runner.max_run_cost_usd);
+  const run = trackRun(taskId);
+  meter.signal = run.controller.signal;
+  broadcastTask(db, taskId);
   try {
     if (!handler) throw new Error(`no handler is registered for "${runner.handler}".`);
     await usageStore.run(meter, () => handler(task, agent, runner));
+    if (meter.signal.aborted) {
+      db.prepare('INSERT INTO task_logs (id, task_id, agent_id, action, message) VALUES (?, ?, ?, ?, ?)')
+        .run(uuidv4(), taskId, agent.id, 'note', `${agent.name} finished before it could be stopped`);
+    }
   } catch (err) {
-    stopOnError(task, agent, runner, err);
+    usageStore.run(meter, () => stopOnError(task, agent, runner, err));
   } finally {
+    endRun(taskId, run);
     if (meter.calls > 0) recordRunUsage(taskId, agent.id, meter);
+    else broadcastTask(db, taskId);
+    run.end();
   }
 }
 
@@ -2523,4 +2575,4 @@ function triggerRunner(taskId) {
   });
 }
 
-module.exports = { triggerRunner };
+module.exports = { triggerRunner, isRunning, stopRun };

@@ -59,6 +59,7 @@ async function start() {
       const step = steps[Math.min(calls.length, steps.length - 1)];
       calls.push(JSON.parse(body));
       if (step === 'drop') return req.socket.destroy();
+      if (step === 'hang') return;
       const status = step.status || 200;
       res.writeHead(status, { 'content-type': 'application/json', 'retry-after-ms': '20' });
       res.end(JSON.stringify(step.status
@@ -80,7 +81,7 @@ async function start() {
   async function run(taskId, capability, nextSteps, { agentText = null, outcomes = 1, fields = {} } = {}) {
     const board = ['perm_producing', 'perm_verifying'].includes(capability) ? DOCUMENT_BOARD : BOARD;
     const agent = db.prepare('SELECT id FROM agents WHERE active = 1 AND project_id = ? AND role_ids LIKE ?').get(board, `%"${capability}"%`);
-    const column = COLUMN[capability] || 'col_testing';
+    const column = COLUMN[capability] || 'col_verifying';
     db.prepare('UPDATE agents SET system_prompt = ? WHERE id = ?').run(agentText, agent.id);
     db.prepare("INSERT OR IGNORE INTO tasks (id, title, description, column_id, project_id, metadata) VALUES (?, 'Title', 'TASK TEXT', ?, ?, ?)")
       .run(taskId, column, board, JSON.stringify({ is_benchmark_probe: true }));
@@ -119,7 +120,7 @@ async function start() {
     for (const end of ['', '-wal', '-shm']) fs.rmSync(DB_PATH + end, { force: true });
   }
 
-  return { db, run, stop };
+  return { db, run, stop, requests: () => calls.length };
 }
 
 module.exports = { ROOT, CLIENT_PATH, PROJECT_DIR, start, use, git, siblings, newProject, newRepo, writeFiles };

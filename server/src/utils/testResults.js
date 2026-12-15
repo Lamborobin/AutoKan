@@ -1,41 +1,31 @@
-const ANSI = /\u001b\[[0-9;]*m/g;
+const minutes = ms => {
+  const count = Math.max(1, Math.round(ms / 60000));
+  return `${count} minute${count === 1 ? '' : 's'}`;
+};
 
-function sumMatches(text, pattern) {
-  const matches = [...text.matchAll(pattern)];
-  return matches.length ? matches.reduce((sum, m) => sum + Number(m[1]), 0) : null;
+function describeRun(run) {
+  if (run.timedOut) return `${run.label} were stopped after ${minutes(run.limitMs)}, so they have no result.`;
+  if (run.missing) return `${run.label} could not run: ${run.missing} is not installed on this machine.`;
+  if (run.setupFailed) return `${run.label} could not run: the project's packages could not be installed.`;
+  return `${run.label}: ${run.success ? 'passed' : 'failed'}.`;
 }
 
-function countTests(rawOutput) {
-  const output = rawOutput.replace(ANSI, '');
+const ran = run => !run.timedOut && !run.missing && !run.setupFailed;
 
-  const nodeTotal = sumMatches(output, /^\s*(?:#|ℹ) tests (\d+)/gm);
-  if (nodeTotal !== null) {
-    return { passed: sumMatches(output, /^\s*(?:#|ℹ) pass (\d+)/gm) ?? 0, total: nodeTotal };
-  }
-
-  const summaries = output.split('\n').filter(l => /^\s*Tests:?\s+.*\d+ (passed|failed|skipped|todo)/.test(l)).join('\n');
-  if (!summaries) return null;
-  const total = sumMatches(summaries, /(\d+) total/g) ?? sumMatches(summaries, /\((\d+)\)/g);
-  return total === null ? null : { passed: sumMatches(summaries, /(\d+) passed/g) ?? 0, total };
-}
-
-function describeRun({ label, success, counts }) {
-  const name = label || 'Tests';
-  if (!counts || (!success && counts.passed === counts.total)) return `${name}: ${success ? 'passed' : 'failed'}.`;
-  return `${name}: ${counts.passed} of ${counts.total} passed.`;
-}
-
-function describeTestResult({ runs, types, skippedE2e }) {
+function testOutcome(allRuns, { total, passed, notRun } = {}) {
+  const runs = allRuns.filter(run => !run.replaced);
+  const finished = runs.filter(ran);
   const lines = runs.map(describeRun);
-  if (!runs.length) {
-    lines.push('No tests were found, so nothing was tested.');
-  } else if (runs.some(r => r.label)) {
-    for (const t of types) {
-      if (!runs.some(r => r.label === t.label)) lines.push(`No separate ${t.label.toLowerCase()} tests were found.`);
-    }
-  }
-  if (skippedE2e) lines.push('End-to-end tests were not run: there is no test environment.');
-  return lines.join(' ');
+  const failed = finished.some(run => !run.success);
+  const noTests = finished.length > 0 && total === 0;
+  if (!runs.length) lines.push('No tests were run.');
+  else if (noTests) lines.splice(0, lines.length, ...runs.filter(run => !ran(run)).map(describeRun), 'No tests were found, so nothing was tested.');
+  else if (total > 0 && passed >= 0 && passed <= total && failed === passed < total) lines.push(`${passed} of ${total} tests passed.`);
+  if (notRun) lines.push(`Not run: ${String(notRun).trim().replace(/\.$/, '')}.`);
+
+  let verdict = 'none';
+  if (finished.length && !noTests && !runs.some(run => run.timedOut)) verdict = failed ? 'failed' : 'passed';
+  return { verdict, text: lines.join(' ') };
 }
 
-module.exports = { countTests, describeTestResult };
+module.exports = { testOutcome };

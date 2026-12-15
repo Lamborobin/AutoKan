@@ -2,10 +2,11 @@ import { useState, useMemo } from 'react';
 import { X, Search, RotateCcw, Clock } from 'lucide-react';
 import { formatDistanceToNow } from 'date-fns';
 import { useStore } from '../../store';
+import { AssigneeAvatar } from './Assignee';
 import { PRIORITY_STYLES } from '../../constants/tasks';
 
 export default function ArchivedTasksModal({ onClose }) {
-  const { archivedTasks, columns, agents, unarchiveTask, setSelectedTask } = useStore();
+  const { archivedTasks, columns, unarchiveTask, setSelectedTask } = useStore();
   const [search, setSearch] = useState('');
   const [restoring, setRestoring] = useState(null);
 
@@ -79,7 +80,6 @@ export default function ArchivedTasksModal({ onClose }) {
             </div>
           ) : (
             filtered.map(task => {
-              const assignedAgent = agents.find(a => a.id === task.assigned_agent_id);
               const tags = Array.isArray(task.tags) ? task.tags : [];
               return (
                 <div
@@ -148,12 +148,7 @@ export default function ArchivedTasksModal({ onClose }) {
                       </span>
                     </div>
                     <div className="flex items-center gap-2 text-xs text-gray-600">
-                      {assignedAgent && (
-                        <div className="w-4 h-4 rounded-full flex items-center justify-center text-white text-xs font-bold"
-                             style={{ background: assignedAgent.color }}>
-                          {assignedAgent.name[0]}
-                        </div>
-                      )}
+                      <AssigneeAvatar task={task} />
                       <span className="flex items-center gap-1" title={`Created ${formatDistanceToNow(new Date(task.created_at.replace(' ', 'T') + 'Z'), { addSuffix: true })}`}>
                         <Clock size={9} />
                         {task.updated_at && task.updated_at !== task.created_at

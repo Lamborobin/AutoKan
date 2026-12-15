@@ -10,7 +10,7 @@
 // agent never knows it's a benchmark":
 //
 //   - Effects the agent TRIGGERS but never acts on (a notification, an action
-//     hook) are suppressed invisibly. The agent gets an ordinary success, its
+//     action) are suppressed invisibly. The agent gets an ordinary success, its
 //     next move is unaffected, and nothing downstream breaks.
 //   - Anything the agent OPERATES ON — a branch name, a file path, a tool
 //     result it reasons from — must stay true. Lying there doesn't protect the
@@ -52,8 +52,8 @@ const POLICY = {
 
 // ── Effect ids ───────────────────────────────────────────────────────────────
 // Stable names so a benchmark case can opt a specific effect back in (see
-// allowed_effects below). Action hooks use their own registry key as their id,
-// so `notify_all` is both the hook name and the effect name — no second list to
+// allowed_effects below). Actions use their own registry key as their id,
+// so `notify_all` is both the action name and the effect name — no second list to
 // keep in sync. These are the ids for effects the SERVER emits directly.
 const NOTIFY_HUMAN_ACTION = 'notify_human_action';
 const GIT_PUSH = 'git_push';
@@ -86,17 +86,17 @@ function enabledList(task) {
   } catch { return null; }
 }
 
-// Every capability can invoke every registered action hook (invoke_action_hook is
+// Every capability can invoke every registered action (invoke_action is
 // in each tool set) and every handler can escalate to a human, so those are
 // implicit — only capability-specific effects are declared in runners.json. That
-// way registering a new hook makes it available everywhere with no registry edit.
-// ACTION_HOOKS is required lazily: actionHooks.js imports EXTERNAL from this file,
+// way registering a new action makes it available everywhere with no registry edit.
+// ACTIONS is required lazily: actions.js imports EXTERNAL from this file,
 // so a top-level require here would be a load-order cycle.
 function capabilityActions(capabilityId) {
   const registry = require('../seed/runners.json');
-  const { ACTION_HOOKS } = require('./actionHooks');
+  const { ACTIONS } = require('./actions');
   const cap = registry.capabilities.find(c => c.id === capabilityId);
-  return [NOTIFY_HUMAN_ACTION, ...Object.keys(ACTION_HOOKS), ...((cap && cap.actions) || [])];
+  return [NOTIFY_HUMAN_ACTION, ...Object.keys(ACTIONS), ...((cap && cap.actions) || [])];
 }
 
 // The ONLY place `is_benchmark_probe` is read as a run mode. Keeping that
@@ -126,7 +126,7 @@ function defaultEnabledFor(capabilityId, runMode, { autoComplete = false } = {})
 
 // Fails closed in both directions: an unrecognised run mode falls back to the
 // most restrictive policy, and an undeclared effect kind is recorded rather
-// than performed. A hook author who mislabels an effect gets a suppressed
+// than performed. An action author who mislabels an effect gets a suppressed
 // notification; one who forgets to label it gets the same. Neither leaks.
 function decide(runMode, kind) {
   const row = POLICY[runMode] || POLICY[BENCHMARK];
@@ -134,7 +134,7 @@ function decide(runMode, kind) {
 }
 
 // Per-run opt-in. A benchmark case can name specific effect ids that should
-// really fire — that's how a smoke-test case proves an action hook works
+// really fire — that's how a smoke-test case proves an action works
 // end-to-end instead of only proving the agent tried to call it. Deliberately
 // matched by effect ID, not by kind, so allowing `notify_all` on one case can't
 // also unlock PR creation. The list rides on the probing task's metadata, put

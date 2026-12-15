@@ -1,8 +1,8 @@
-// ── Action Hooks Registry ────────────────────────────────────────────────────
+// ── Actions Registry ────────────────────────────────────────────────────
 // Small, developer-curated map of action name -> handler. This is the actual
 // safety boundary: nothing is invokable unless it has an entry here, added by a
 // code change — not a runtime permission check. Any capability can call any
-// registered action via the invoke_action_hook tool (see agentRunner.js);
+// registered action via the invoke_action tool (see agentRunner.js);
 // per-capability/per-install permission gating is deliberately not built yet.
 //
 // Referenced in System Behavior (or any capability behavior file) by wrapping the
@@ -25,7 +25,7 @@
 const { notifyAllUsers } = require('./notificationsService');
 const { EXTERNAL } = require('./effects');
 
-const ACTION_HOOKS = {
+const ACTIONS = {
   notify_all: {
     description: 'Send an in-app notification to every user in the app.',
     // Both optional. An agent told only "notify everyone" has no way to know what
@@ -45,4 +45,4 @@ const ACTION_HOOKS = {
   },
 };
 
-module.exports = { ACTION_HOOKS };
+module.exports = { ACTIONS };

@@ -2,29 +2,37 @@ const { test, before, after } = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
+const { execSync, spawnSync } = require('child_process');
 const { PROJECT_DIR, start, use, git, siblings, newProject, newRepo, writeFiles } = require('./helpers');
 
-const GREEN = "console.log('# tests 2\\n# pass 2\\n# fail 0')";
-const RED = "console.log('# tests 3\\n# pass 2\\n# fail 1');process.exit(1)";
-const UNIT = { 'test:unit': 'node unit.js' };
-const answer = (passed, summary = 'MODEL TEXT.') => [use('task_complete', { passed, summary })];
+const run = (command, extra = {}) => use('run_tests', { label: 'Unit tests', command, ...extra });
+const answer = (passed, extra = {}) => [use('task_complete', { passed, summary: 'MODEL TEXT.', ...extra })];
 const outcome = logs => logs.filter(l => ['tests_passed', 'tests_failed', 'human_action_requested'].includes(l.action));
+const PASS = { 'needs.js': "require('./package-x.js')", 'install.js': "require('fs').writeFileSync('package-x.js', '')", 'green.js': "console.log('fine')", 'red.js': "console.log('broken');process.exit(1)", 'slow.js': 'setInterval(() => {}, 1000)' };
+const green = run('node green.js');
+const red = run('node red.js');
 let app;
 before(async () => { app = await start(); });
 after(() => app.stop());
 
-for (const [name, scripts, files, steps, action, text] of [
-  ['both types pass', { ...UNIT, 'test:integration': 'node unit.js' }, { 'unit.js': GREEN }, [answer(true)], 'tests_passed', 'Unit: 2 of 2 passed. Integration: 2 of 2 passed. MODEL TEXT.'],
-  ['e2e is skipped and reported', { ...UNIT, 'test:e2e': 'exit 1' }, { 'unit.js': GREEN }, [answer(true)], 'tests_passed', 'End-to-end tests were not run'],
-  ['no tests', {}, {}, [answer(true)], 'human_action_requested', 'No tests were found'],
-  ['the model cannot turn red into green', UNIT, { 'unit.js': RED }, [answer(true)], 'tests_failed', 'Unit: 2 of 3 passed.'],
-  ['the model cannot turn green into red', UNIT, { 'unit.js': GREEN }, [answer(false)], 'tests_passed', 'Unit: 2 of 2 passed.'],
-  ['the result is kept when the AI call fails', UNIT, { 'unit.js': RED }, [{ status: 400 }], 'human_action_requested', 'Unit: 2 of 3 passed.'],
+for (const [name, steps, action, text] of [
+  ['several kinds pass', [[green, run('node green.js', { label: 'Integration tests' })], answer(true, { tests_total: 4, tests_passed: 4 })], 'tests_passed', 'Unit tests: passed. Integration tests: passed. 4 of 4 tests passed. MODEL TEXT.'],
+  ['tests that were not run are reported', [[green], answer(true, { not_run: 'End-to-end tests' })], 'tests_passed', 'Not run: End-to-end tests.'],
+  ['nothing was run', [answer(true)], 'human_action_requested', 'No tests were run.'],
+  ['the run was empty', [[green], answer(true, { tests_total: 0 })], 'human_action_requested', 'No tests were found'],
+  ['the model cannot turn red into green', [[red], [green], answer(true, { tests_total: 3, tests_passed: 3 })], 'tests_failed', 'Tests failed: Unit tests: failed. Unit tests: passed. MODEL TEXT.'],
+  ['the model cannot turn green into red', [[green], answer(false)], 'tests_passed', 'Unit tests: passed.'],
+  ['the result is kept when the AI call fails', [[red], { status: 400 }], 'human_action_requested', 'Unit tests: failed.'],
+  ['the result is kept when the agent asks for help', [[red], [use('request_human', { reason: 'WHY' })]], 'human_action_requested', 'Unit tests: failed. WHY'],
+  ['the language is not installed', [[run('no-such-tool test')], answer(true)], 'human_action_requested', 'no-such-tool is not installed on this machine'],
+  ['a run without its packages is replaced when they are installed', [[run('node needs.js')], [run('node needs.js', { setup: 'node install.js' })], answer(true)], 'tests_passed', 'Unit tests: passed. MODEL TEXT.'],
+  ['a failed test is not replaced by running it again', [[run('node needs.js', { setup: 'node green.js' })], [run('node needs.js', { setup: 'node install.js' })], answer(true)], 'tests_failed', 'Unit tests: failed. Unit tests: passed.'],
+  ['packages cannot be installed', [[run('node green.js', { setup: 'node red.js' })], answer(true)], 'human_action_requested', 'packages could not be installed'],
+  ['tests that take too long are stopped', [[run('node slow.js', { max_minutes: 0.03 })], answer(true)], 'human_action_requested', 'stopped after 1 minute, so they have no result'],
 ]) {
   test(`Code Test Runner: ${name}`, async () => {
-    newProject({ 'package.json': { name: 'x', scripts }, ...files });
-    const { task, logs, calls } = await app.run(`task_${name.replace(/\W/g, '')}`, 'perm_coding_tester', steps);
-    assert.strictEqual(calls.length, 1);
+    newProject(PASS);
+    const { task, logs } = await app.run(`task_${name.replace(/\W/g, '')}`, 'perm_coding_tester', steps);
     assert.strictEqual(task.column_id, 'col_humanaction');
     assert.strictEqual(outcome(logs).length, 1);
     assert.strictEqual(outcome(logs)[0].action, action);
@@ -32,13 +40,52 @@ for (const [name, scripts, files, steps, action, text] of [
   });
 }
 
-function repoWithBranch(taskId, files = { 'code.txt': 'NEW' }) {
+test('stopping slow tests also stops what they started', async () => {
+  newProject({ 'parent.js': "require('child_process').spawn(process.execPath, ['child.js'], { stdio: 'ignore' });setInterval(() => {}, 1000)", 'child.js': "setInterval(() => require('fs').appendFileSync('alive.txt', 'x'), 100)" });
+  await app.run('task_tree', 'perm_coding_tester', [[run('node parent.js', { max_minutes: 0.05 })], answer(true)]);
+  const size = () => fs.statSync(path.join(PROJECT_DIR, 'alive.txt')).size;
+  const before = size();
+  assert.ok(before > 0);
+  await new Promise(resolve => setTimeout(resolve, 600));
+  assert.strictEqual(size(), before);
+});
+
+test('the README and the files are sent, whatever the language', async () => {
+  newProject({ 'README.md': 'Run make check.', 'src/App.cs': 'SOURCE', 'obj/x.cs': '' });
+  const { message, tools } = await app.run('task_readme', 'perm_coding_tester', [[use('request_human', { reason: 'WHY' })]]);
+  assert.ok(message.includes('Run make check.') && message.includes('src/App.cs') && !message.includes('obj/x.cs'));
+  assert.deepStrictEqual(tools, ['read_file', 'run_tests', 'task_complete', 'request_human']);
+});
+
+test('run_tests stays in the project and cannot push', async () => {
+  newProject(PASS);
+  const { results } = await app.run('task_limits', 'perm_coding_tester', [[run('node green.js', { folder: '../..' }), run('git push origin x'), green], answer(true)]);
+  assert.deepStrictEqual(results(1).map(r => !!r.error), [true, true, false]);
+});
+
+test('the Regression Test Runner cannot pass on a failed run', async () => {
+  newProject(PASS);
+  const { logs } = await app.run('task_regred', 'perm_test_regression', [[red], answer(true)]);
+  assert.strictEqual(outcome(logs)[0].action, 'tests_failed');
+});
+
+const hasDotnet = spawnSync('dotnet', ['--version']).status === 0;
+for (const [name, expected, action] of [['passes', 3, 'tests_passed'], ['fails', 4, 'tests_failed']]) {
+  test(`dotnet test ${name}`, { skip: !hasDotnet && 'dotnet is not installed' }, async () => {
+    newProject();
+    execSync('dotnet new xunit -n Sample.Tests -o . --no-restore', { cwd: PROJECT_DIR, stdio: 'pipe' });
+    writeFiles({ 'UnitTest1.cs': `public class T { [Xunit.Fact] public void Adds() => Xunit.Assert.Equal(${expected}, 1 + 2); }` });
+    const { logs } = await app.run(`task_dotnet${name}`, 'perm_coding_tester', [[run('dotnet test')], answer(true)]);
+    assert.strictEqual(outcome(logs)[0].action, action, outcome(logs)[0].message);
+  });
+}
+
+function repoWithBranch(taskId, files = { 'code.txt': 'NEWER' }) {
   newRepo({
-    'package.json': { name: 'x', version: '1.0.0', scripts: { test: 'node t.js' } },
     '.gitignore': '.env\nnode_modules\npackage-lock.json\n',
     '.env': 'A=1',
     'code.txt': 'OLD',
-    't.js': "const fs=require('fs');console.log('ok 1 - code='+fs.readFileSync('code.txt')+' env='+fs.existsSync('.env')+'\\n# tests 1\\n# pass 1')",
+    't.js': "const fs=require('fs');console.log('ok 1 - code='+fs.readFileSync('code.txt')+' env='+fs.existsSync('.env'))",
   });
   git(`checkout -q -b feature/${taskId}`);
   writeFiles(files);
@@ -54,16 +101,18 @@ function assertProjectUntouched() {
 
 test("tests run on the task's own branch, with the project's .env", async () => {
   repoWithBranch('task_branch');
-  const { message } = await app.run('task_branch', 'perm_test_regression', [answer(true)]);
-  assert.ok(message.includes('code=NEW env=true'));
+  const { results, message } = await app.run('task_branch', 'perm_test_regression', [[run('node t.js')], answer(true)]);
+  assert.ok(results(1)[0].output.includes('code=NEWER env=true'));
+  assert.ok(message.includes('fresh copy'));
   assert.deepStrictEqual(siblings(), []);
   assertProjectUntouched();
 });
 
 test('without a branch the project folder is tested', async () => {
   repoWithBranch('task_other');
-  const { message } = await app.run('task_nobranch', 'perm_test_regression', [answer(true)]);
-  assert.ok(message.includes('code=OLD env=true'));
+  const { results, message } = await app.run('task_nobranch', 'perm_test_regression', [[run('node t.js')], answer(true)]);
+  assert.ok(results(1)[0].output.includes('code=OLD env=true'));
+  assert.ok(message.includes('own folder'));
 });
 
 test("a new test is saved on the task's branch", async () => {
@@ -78,8 +127,8 @@ test("the Coder's interrupted work is left alone", async () => {
   const folder = `${PROJECT_DIR}-wt-task_half`;
   git(`worktree add -q "${folder}" feature/task_half`);
   fs.writeFileSync(path.join(folder, 'half.txt'), 'x');
-  const { message } = await app.run('task_half', 'perm_test_regression', [answer(true)]);
-  assert.ok(message.includes('code=NEW'));
+  const { results } = await app.run('task_half', 'perm_test_regression', [[run('node t.js')], answer(true)]);
+  assert.ok(results(1)[0].output.includes('code=NEWER'));
   assert.ok(fs.existsSync(path.join(folder, 'half.txt')));
 });
 
@@ -93,13 +142,6 @@ test('a change pushed to the PR is tested', async () => {
   writeFiles({ 'code.txt': 'REVIEWED' }, other);
   git('-c user.name=test -c user.email=test@example.com commit -q -a -m review', other);
   git('push -q origin feature/task_pushed', other);
-  const { message } = await app.run('task_pushed', 'perm_test_regression', [answer(true)]);
-  assert.ok(message.includes('code=REVIEWED'));
-});
-
-test('packages that cannot be installed go to Human Action without an AI call', async () => {
-  repoWithBranch('task_install', { 'package.json': { name: 'x', version: '1.0.0', dependencies: { missing: 'file:./missing.tgz' }, scripts: { test: 'node t.js' } } });
-  const { task, calls } = await app.run('task_install', 'perm_test_regression', [answer(true)]);
-  assert.match(task.human_action_reason, /packages could not be installed/);
-  assert.strictEqual(calls.length, 0);
+  const { results } = await app.run('task_pushed', 'perm_test_regression', [[run('node t.js')], answer(true)]);
+  assert.ok(results(1)[0].output.includes('code=REVIEWED'));
 });

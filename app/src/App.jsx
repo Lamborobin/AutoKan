@@ -6,6 +6,7 @@ import { useStore } from './store';
 import Sidebar from './components/Sidebar';
 import Column, { taskZoneId } from './components/board/Column';
 import TaskCard from './components/board/TaskCard';
+import { personName } from './components/shared/Assignee';
 import TaskDetail from './components/task/TaskDetail';
 import NewTaskModal from './components/task/NewTaskModal';
 import NewAgentModal from './components/agent/NewAgentModal';
@@ -33,7 +34,7 @@ function LoadingScreen() {
 
 export default function App() {
   const {
-    columns, tasks, agents, roles, loading, load, moveTask, updateTask,
+    columns, tasks, agents, roles, boardMembers, loading, load, moveTask, updateTask,
     selectedTask, showNewTask, showNewAgent, showTemplates, editingAgent,
     unarchiveColumn, deleteColumn, createColumn, updateColumn, reorderColumnsLocally,
     currentPage, theme, setDraggingAgent,
@@ -189,8 +190,8 @@ export default function App() {
         await updateTask(task.id, { assigned_agent_id: agent.id });
         setDragSuccess(`${agent.name} assigned to "${task.title}"`);
         setTimeout(() => setDragSuccess(''), 3500);
-      } catch {
-        setDragError('Failed to assign agent.');
+      } catch (err) {
+        setDragError(err.response?.data?.error || 'Failed to assign agent.');
         setTimeout(() => setDragError(''), 3500);
       }
       return;
@@ -233,15 +234,22 @@ export default function App() {
     if (targetColumnId) {
       const task = tasks.find(t => t.id === active.id);
       if (task?.column_id !== targetColumnId) {
-        if (task?.assigned_agent_id && task.assigned_agent_id !== 'human') {
-          const assignedAgent = agents.find(a => a.id === task.assigned_agent_id);
-          if (assignedAgent && !canAssignAgent(assignedAgent, targetColumnId)) {
-            setDragError(`${assignedAgent.name} doesn't have access to that column — re-assign or update agent roles first.`);
-            setTimeout(() => setDragError(''), 4000);
-            return;
+        try {
+          const updated = await moveTask(active.id, targetColumnId);
+          const agentName = id => agents.find(a => a.id === id)?.name || 'The agent';
+          const hasOwner = updated.assigned_agent_id || updated.assigned_user_id;
+          const newOwner = updated.assigned_agent_id !== task?.assigned_agent_id || updated.assigned_user_id !== task?.assigned_user_id;
+          if (newOwner) {
+            const person = boardMembers.find(m => m.user_id === updated.assigned_user_id);
+            setDragSuccess(hasOwner
+              ? `Given back to ${person ? personName(person) : agentName(updated.assigned_agent_id)}, who worked on it here before`
+              : `${agentName(task?.assigned_agent_id)} was unassigned because it does not work in ${columns.find(c => c.id === targetColumnId)?.name}`);
+            setTimeout(() => setDragSuccess(''), 4000);
           }
+        } catch (err) {
+          setDragError(err.response?.data?.error || 'Could not move the task.');
+          setTimeout(() => setDragError(''), 4000);
         }
-        await moveTask(active.id, targetColumnId);
       }
     }
   }
