@@ -4,8 +4,6 @@ Why things are the way they are. Information only, no rules. An entry is removed
 
 **2026-12-07 — Behavior is configured in free text instead of settings.** The goal is that the AI interprets it correctly every time, on every layer; a missed instruction is a fault to fix. Code sets the limits for what is possible, which is why agents get ready-made actions to call, not internal functions or endpoints. Benchmarks show which models are good enough for it.
 
-**2026-12-07 — Tests are split by who performs them, not by test type.** Anything a script can run belongs to the Code Test Runner, including scripted e2e. Testing that needs an AI to use the app itself belongs to a separate QA tester. A passing script run only shows that the tests pass, not that they cover the task; that judgment stays with the human.
-
 **2026-09-28 — Runs are capped by cost, not tokens.** Cost is what people reason about. The cap is checked before each call, so a response already paid for is still used.
 
 **2026-09-28 — Thinking is set per agent, next to the model.** The two are chosen together. Planning, coding and verifying think because judgment is the job; producing and testing don't, to save cost.

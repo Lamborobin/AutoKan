@@ -98,6 +98,15 @@ export const createBoardSlice = (set, get) => ({
     return updated;
   },
 
+  async stopTask(id) {
+    const updated = await tasksApi.stop(id);
+    set(s => ({
+      tasks: s.tasks.map(t => t.id === id ? updated : t),
+      selectedTask: s.selectedTask?.id === id ? updated : s.selectedTask,
+    }));
+    return updated;
+  },
+
   async toggleChecklistItem(id, index) {
     const updated = await tasksApi.toggleChecklistItem(id, index);
     set(s => ({ tasks: s.tasks.map(t => t.id === id ? updated : t) }));

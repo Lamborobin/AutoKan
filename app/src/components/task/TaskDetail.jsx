@@ -1,9 +1,11 @@
 import { useState, useEffect, useRef } from 'react';
-import { X, Trash2, ArrowRight, Clock, Tag, Activity, Lock, Unlock, Archive, Plus, CheckCircle2, Circle, Pencil, Check, RotateCcw, FileText, Download, Play } from 'lucide-react';
+import { X, Trash2, ArrowRight, Clock, Tag, Activity, Lock, Unlock, Archive, Plus, CheckCircle2, Circle, Pencil, Check, RotateCcw, FileText, Download, Play, Loader2 } from 'lucide-react';
 import { formatDistanceToNow } from 'date-fns';
 import { useStore } from '../../store';
 import { tasksApi } from '../../api';
 import MarkdownText from '../shared/MarkdownText';
+import { AssigneeSelect } from '../shared/Assignee';
+import StopRunButton from '../shared/StopRunButton';
 import DocumentViewerModal from '../shared/DocumentViewerModal';
 import TaskComments from './TaskComments';
 import { PRIORITIES, COMPLEXITIES, PRIORITY_COLORS, PM_STATUS, HUMAN_STATUS, LOG_ACTION } from '../../constants/tasks';
@@ -12,7 +14,7 @@ import { getChecklistProgress } from '../../utils/checklist';
 import { effectLabel } from '../../constants/effects';
 
 export default function TaskDetail() {
-  const { selectedTask, setSelectedTask, setShowNewTask, columns, agents, roles, moveTask, deleteTask, updateTask, archiveTask, bypassPm, toggleChecklistItem, setEditingAgent, currentProjectId, projects } = useStore();
+  const { selectedTask, setSelectedTask, setShowNewTask, columns, agents, moveTask, deleteTask, updateTask, archiveTask, bypassPm, toggleChecklistItem, setEditingAgent, currentProjectId, projects } = useStore();
   const [task, setTask] = useState(null);
   const [logs, setLogs] = useState([]);
   // { field, filename } for DocumentViewerModal, or null when closed — set from the
@@ -141,6 +143,24 @@ export default function TaskDetail() {
     return () => { cancelled = true; };
   }, [selectedTask?.id]);
 
+  const isRunning = !!selectedTask?.is_running;
+  const wasRunning = useRef(false);
+  useEffect(() => {
+    const ended = wasRunning.current === selectedTask?.id && !isRunning;
+    wasRunning.current = isRunning ? selectedTask.id : false;
+    if (!ended) return;
+    let cancelled = false;
+    (async () => {
+      const fresh = await tasksApi.get(selectedTask.id);
+      if (cancelled) return;
+      setTask(fresh);
+      setLogs(fresh.logs || []);
+      setAgentThinking(false);
+      loadStartOptions(fresh.assigned_agent_id);
+    })().catch(() => {});
+    return () => { cancelled = true; };
+  }, [isRunning, selectedTask?.id]);
+
   // Focus input when editing starts
   useEffect(() => { if (editingTitle && titleRef.current) titleRef.current.focus(); }, [editingTitle]);
   useEffect(() => { if (editingDescription && descRef.current) descRef.current.focus(); }, [editingDescription]);
@@ -267,8 +287,9 @@ export default function TaskDetail() {
 
   async function handleMove(columnId) {
     try {
-      await moveTask(task.id, columnId);
-      setTask(t => ({ ...t, column_id: columnId, is_locked: false }));
+      const updated = await moveTask(task.id, columnId);
+      setTask(t => ({ ...t, ...updated, is_locked: false }));
+      loadStartOptions(updated.assigned_agent_id);
     } catch (err) {
       alert(err.response?.data?.error || 'Cannot move task');
     }
@@ -409,12 +430,17 @@ export default function TaskDetail() {
     }
   }
 
-  async function handleAgentChange(agentId) {
-    await updateTask(task.id, { assigned_agent_id: agentId || null });
-    setTask(t => ({ ...t, assigned_agent_id: agentId || null }));
+  async function handleAssigneeChange(assignee) {
+    try {
+      await updateTask(task.id, assignee);
+    } catch (err) {
+      alert(err.response?.data?.error || 'Cannot change who the task is assigned to');
+      return;
+    }
+    setTask(t => ({ ...t, ...assignee }));
     // Assigning no longer starts anything — reload what the new agent may do so
     // the Start panel reflects the new capability rather than the previous one.
-    loadStartOptions(agentId);
+    loadStartOptions(assignee.assigned_agent_id);
   }
 
   async function loadStartOptions(agentId) {
@@ -568,6 +594,16 @@ export default function TaskDetail() {
         <div className="flex-1 overflow-y-auto">
           <div className="p-5 space-y-5">
 
+            {isRunning && (
+              <div className="flex items-center justify-between gap-3 px-3 py-2 bg-surface-2 border border-border rounded-xl">
+                <span className="flex items-center gap-2 text-sm text-gray-300">
+                  <Loader2 size={14} className="animate-spin shrink-0" />
+                  {agents.find(a => a.id === selectedTask.assigned_agent_id)?.name || 'An agent'} is working on this task
+                </span>
+                <StopRunButton taskId={task.id} />
+              </div>
+            )}
+
             {/* Lock banner */}
             {isLocked && (
               <div className="flex items-center gap-2 px-3 py-2 bg-amber-500/10 border border-amber-500/25 rounded-xl">
@@ -605,13 +641,13 @@ export default function TaskDetail() {
                     </div>
                   ) : (
                     <>
-                      <p className="text-sm text-gray-500">Review the PR, then click below to move this task to Testing.</p>
+                      <p className="text-sm text-gray-500">Review the PR, then click below to move this task to Verifying.</p>
                       <button
                         onClick={handleApprovePr}
                         disabled={approvingPr}
                         className="w-full py-2 text-sm font-medium bg-blue-600/20 text-blue-300 rounded-lg hover:bg-blue-600/30 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
                       >
-                        {approvingPr ? 'Moving…' : 'PR Reviewed — Send to Testing'}
+                        {approvingPr ? 'Moving…' : 'PR Reviewed — Send to Verifying'}
                       </button>
                     </>
                   )}
@@ -1197,7 +1233,7 @@ export default function TaskDetail() {
                     <div>
                       <p className="text-sm font-medium text-gray-300">Auto-complete</p>
                       <p className="text-xs text-gray-600 mt-0.5">
-                        {task.auto_complete ? 'PR will be merged automatically → Testing' : 'PR sent to Human Action for your review'}
+                        {task.auto_complete ? 'PR will be merged automatically → Verifying' : 'PR sent to Human Action for your review'}
                       </p>
                     </div>
                     <div className={`w-8 h-4.5 rounded-full transition-colors relative shrink-0 ml-3 ${task.auto_complete ? 'bg-accent' : 'bg-surface-4'}`}
@@ -1225,10 +1261,10 @@ export default function TaskDetail() {
               </div>
             </div>
 
-            {/* Assigned agent */}
+            {/* Assigned to */}
             <div>
               <div className="flex items-center justify-between mb-1.5">
-                <label className="text-sm font-medium text-gray-500">Assigned Agent</label>
+                <label className="text-sm font-medium text-gray-500">Assigned To</label>
                 {task.assigned_agent_id && (
                   <button
                     onClick={handleOpenEditAgent}
@@ -1240,30 +1276,21 @@ export default function TaskDetail() {
                   </button>
                 )}
               </div>
-              <select
-                value={task.assigned_agent_id || ''}
-                onChange={e => handleAgentChange(e.target.value)}
-                disabled={isLocked}
+              <AssigneeSelect
+                agentId={task.assigned_agent_id}
+                userId={task.assigned_user_id}
+                columnId={task.column_id}
+                onChange={handleAssigneeChange}
+                disabled={isLocked || isRunning}
                 className="w-full bg-surface-2 border border-border rounded-lg px-3 py-2 text-sm text-gray-200 focus:outline-none focus:border-accent disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
-              >
-                <option value="">Unassigned</option>
-                {agents.filter(a => {
-                  if (!a.active) return false;
-                  const coveringRoles = roles.filter(r => r.type === 'column_access' && (r.allowed_column_ids || []).includes(task.column_id));
-                  if (coveringRoles.length === 0) return true;
-                  const roleIds = a.role_ids || [];
-                  return roleIds.includes('role_access_any') || coveringRoles.some(r => roleIds.includes(r.id));
-                }).map(a => (
-                  <option key={a.id} value={a.id}>{a.name}</option>
-                ))}
-              </select>
+              />
             </div>
 
             {/* Configure & start — assigning an agent no longer runs anything on its
                 own (Planning excepted, which is a conversation the human is already
                 in). Everything else waits here so the effects a run may perform can
                 be reviewed before it spends anything or touches a repo. */}
-            {startOptions?.runnable && !isLocked && (
+            {startOptions?.runnable && !isLocked && !isRunning && (
               <div className="rounded-lg border border-border bg-surface-2 p-3 space-y-3">
                 <div>
                   <div className="text-sm font-medium text-gray-500">Actions this run may perform</div>
@@ -1404,7 +1431,7 @@ export default function TaskDetail() {
                       case LOG_ACTION.DEVELOPER_ASSIGNED:     return 'Developer assigned';
                       case LOG_ACTION.BRANCH_CREATED:         return log.message || 'Branch created';
                       case 'pr_created':                      return 'PR created — awaiting review';
-                      case LOG_ACTION.PR_APPROVED:            return 'PR approved, moved to Testing';
+                      case LOG_ACTION.PR_APPROVED:            return 'PR approved, moved to Verifying';
                       case LOG_ACTION.HUMAN_ACTION_REQUESTED: return 'Human action required';
                       case LOG_ACTION.GITHUB_COMMENT:         return log.message || 'GitHub: new comment on the PR';
                       case LOG_ACTION.GITHUB_CI:              return log.message || 'GitHub CI result';

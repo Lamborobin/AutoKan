@@ -1,14 +1,16 @@
 import { useSortable } from '@dnd-kit/sortable';
 import { useDroppable } from '@dnd-kit/core';
 import { CSS } from '@dnd-kit/utilities';
-import { AlertTriangle, Clock, Lock } from 'lucide-react';
+import { AlertTriangle, Clock, Loader2, Lock } from 'lucide-react';
 import { formatDistanceToNow } from 'date-fns';
 import { useStore } from '../../store';
+import { AssigneeAvatar } from '../shared/Assignee';
+import StopRunButton from '../shared/StopRunButton';
 import { PRIORITY_STYLES } from '../../constants/tasks';
 import { getChecklistProgress } from '../../utils/checklist';
 
 export default function TaskCard({ task }) {
-  const { agents, setSelectedTask, isDraggingAgent } = useStore();
+  const { setSelectedTask, isDraggingAgent } = useStore();
   const isLocked = task.is_locked;
   const planningProgress = getChecklistProgress(task.pm_checklist);
 
@@ -29,7 +31,6 @@ export default function TaskCard({ task }) {
     opacity: isDragging ? 0.4 : 1,
   };
 
-  const assignedAgent = agents.find(a => a.id === task.assigned_agent_id);
   const tags = Array.isArray(task.tags) ? task.tags : [];
 
   // A description-less Backlog task is a "needs attention" draft (e.g. from a task
@@ -61,6 +62,16 @@ export default function TaskCard({ task }) {
           <span className="text-xs font-medium text-accent bg-surface-2/90 px-2 py-1 rounded-lg">
             Drop to assign
           </span>
+        </div>
+      )}
+
+      {task.is_running && (
+        <div className="flex items-center justify-between gap-2 mb-2.5 pl-2 pr-1 py-1 bg-surface-3 border border-border rounded-md">
+          <span className="flex items-center gap-1.5 text-xs font-medium text-gray-300">
+            <Loader2 size={12} className="animate-spin shrink-0" />
+            Agent working
+          </span>
+          <StopRunButton taskId={task.id} />
         </div>
       )}
 
@@ -158,14 +169,7 @@ export default function TaskCard({ task }) {
         </div>
 
         <div className="flex items-center gap-2 text-xs text-gray-400">
-          {assignedAgent && (
-            <span className="flex items-center gap-1">
-              <div className="w-4 h-4 rounded-full flex items-center justify-center text-white text-xs font-bold"
-                   style={{ background: assignedAgent.color }}>
-                {assignedAgent.name[0]}
-              </div>
-            </span>
-          )}
+          <AssigneeAvatar task={task} />
           <span className="flex items-center gap-1">
             <Clock size={12} />
             {formatDistanceToNow(new Date(task.created_at.replace(' ', 'T') + 'Z'), { addSuffix: true })}

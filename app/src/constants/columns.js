@@ -2,7 +2,7 @@
 export const COLUMN = {
   BACKLOG:      'col_backlog',
   INPROGRESS:   'col_inprogress',
-  TESTING:      'col_testing',
+  VERIFYING:    'col_verifying',
   HUMAN_ACTION: 'col_humanaction',
   DONE:         'col_done',
   UNASSIGNED:   'col_unassigned',
@@ -14,7 +14,7 @@ export const COLUMN = {
 export const COLUMN_DEFAULT_NAME = {
   [COLUMN.BACKLOG]:      'Backlog',
   [COLUMN.INPROGRESS]:   'In Progress',
-  [COLUMN.TESTING]:      'Testing',
+  [COLUMN.VERIFYING]:    'Verifying',
   [COLUMN.HUMAN_ACTION]: 'Human Action',
   [COLUMN.DONE]:         'Done',
 };

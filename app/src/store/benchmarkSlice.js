@@ -13,11 +13,11 @@ function pollRun(get, set, caseId, runId) {
 
   const POLL_MS = 2000;
   // Must stay >= the longest capability-specific timeout in benchmarkRunner.js's
-  // CAPABILITY_POLL_TIMEOUT_MS (currently 420s for Producing, the longest — Verifying
-  // is 300s, Planning gives up soonest at 60s), or the UI stops polling and goes
+  // CAPABILITY_POLL_TIMEOUT_MS (currently 2700s for Coding and testing, the longest
+  // — Planning gives up soonest at 60s), or the UI stops polling and goes
   // stale before the backend even finishes, showing "waiting" forever on a run that
   // actually completed. A margin over that value covers request/poll-tick latency.
-  const TIMEOUT_MS = 450000;
+  const TIMEOUT_MS = 2760000;
   const deadline = Date.now() + TIMEOUT_MS;
 
   const stop = () => activePolls.delete(runId);

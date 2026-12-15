@@ -16,6 +16,8 @@ Two kinds of judgment calls come up in this repo: filling in **content** within 
 
 Change any markdown file in this repo without the user's agreement (a direct chat instruction to do so counts as agreement).
 
+Files in `dev/roles/` are prohibited to change unless the user asks for it.
+
 ---
 
 ## What to read, and when

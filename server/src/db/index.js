@@ -194,6 +194,7 @@ function applySchema(db) {
       column_id TEXT NOT NULL REFERENCES columns(id),
       project_id TEXT REFERENCES projects(id),
       assigned_agent_id TEXT REFERENCES agents(id),
+      assigned_user_id TEXT REFERENCES users(id),
       priority TEXT DEFAULT 'medium' CHECK(priority IN ('low','medium','high','critical')),
       complexity TEXT DEFAULT 'medium' CHECK(complexity IN ('low','medium','high')),
       recommended_model TEXT,
@@ -235,6 +236,15 @@ function applySchema(db) {
       to_column TEXT,
       message TEXT,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE TABLE IF NOT EXISTS task_workers (
+      task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+      column_id TEXT NOT NULL,
+      agent_id TEXT REFERENCES agents(id) ON DELETE CASCADE,
+      user_id TEXT REFERENCES users(id) ON DELETE CASCADE,
+      allowed_effects TEXT,
+      PRIMARY KEY (task_id, column_id)
     );
 
     CREATE TABLE IF NOT EXISTS task_approvals (
@@ -394,6 +404,16 @@ function applySchema(db) {
     CREATE TRIGGER IF NOT EXISTS tasks_updated_at
       AFTER UPDATE ON tasks
       BEGIN UPDATE tasks SET updated_at = CURRENT_TIMESTAMP WHERE id = NEW.id; END;
+
+    CREATE TRIGGER IF NOT EXISTS tasks_remember_worker
+      AFTER UPDATE OF column_id ON tasks
+      WHEN OLD.column_id != NEW.column_id
+        AND OLD.column_id NOT IN ('col_unassigned', 'col_humanaction', 'col_done')
+        AND (OLD.assigned_agent_id IS NOT NULL OR OLD.assigned_user_id IS NOT NULL)
+      BEGIN
+        INSERT OR REPLACE INTO task_workers (task_id, column_id, agent_id, user_id, allowed_effects)
+        VALUES (OLD.id, OLD.column_id, OLD.assigned_agent_id, OLD.assigned_user_id, OLD.allowed_effects);
+      END;
 
     CREATE TRIGGER IF NOT EXISTS agents_updated_at
       AFTER UPDATE ON agents

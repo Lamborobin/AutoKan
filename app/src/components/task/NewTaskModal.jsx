@@ -1,11 +1,12 @@
 import { useState } from 'react';
 import { X, Plus } from 'lucide-react';
 import { useStore } from '../../store';
+import { AssigneeSelect } from '../shared/Assignee';
 import { PRIORITIES, COMPLEXITIES, PRIORITY, COMPLEXITY } from '../../constants/tasks';
 import { COLUMN } from '../../constants/columns';
 
 export default function NewTaskModal() {
-  const { agents, roles, createTask, setShowNewTask, currentProjectId, projects } = useStore();
+  const { agents, createTask, setShowNewTask, currentProjectId, projects } = useStore();
   const currentProject = projects.find(p => p.id === currentProjectId);
   // Auto-complete (PR-based) only means something when the board both does coder
   // work and has an actual git repo connected to open a PR against.
@@ -13,7 +14,7 @@ export default function NewTaskModal() {
   const defaultPlanningAgent = agents.find(a => a.active !== 0 && Array.isArray(a.role_ids) && a.role_ids.includes('perm_planning'));
   const [form, setForm] = useState({
     title: '', description: '', priority: PRIORITY.MEDIUM, complexity: COMPLEXITY.MEDIUM,
-    assigned_agent_id: defaultPlanningAgent?.id || '', tags: '', acceptance_criteria: '', auto_complete: false,
+    assigned_agent_id: defaultPlanningAgent?.id || null, assigned_user_id: null, tags: '', acceptance_criteria: '', auto_complete: false,
   });
   const [saving, setSaving] = useState(false);
 
@@ -29,7 +30,6 @@ export default function NewTaskModal() {
         acceptance_criteria: form.acceptance_criteria.trim() || undefined,
         auto_complete: form.auto_complete ? 1 : 0,
         tags: form.tags ? form.tags.split(',').map(t => t.trim()).filter(Boolean) : [],
-        assigned_agent_id: form.assigned_agent_id || undefined,
         column_id: COLUMN.BACKLOG,
       });
       setShowNewTask(false);
@@ -103,20 +103,14 @@ export default function NewTaskModal() {
           </div>
 
           <div>
-            <label className="block text-sm font-medium text-gray-400 mb-1.5">Assign Agent</label>
-            <select value={form.assigned_agent_id} onChange={e => set('assigned_agent_id', e.target.value)}
-              className="w-full bg-surface-3 border border-border rounded-lg px-3 py-2 text-sm text-gray-100 focus:outline-none focus:border-accent">
-              <option value="">Unassigned</option>
-              {agents.filter(a => {
-                if (!a.active) return false;
-                const coveringRoles = roles.filter(r => r.type === 'column_access' && (r.allowed_column_ids || []).includes(COLUMN.BACKLOG));
-                if (coveringRoles.length === 0) return true;
-                const roleIds = a.role_ids || [];
-                return roleIds.includes('role_access_any') || coveringRoles.some(r => roleIds.includes(r.id));
-              }).map(a => (
-                <option key={a.id} value={a.id}>{a.name}</option>
-              ))}
-            </select>
+            <label className="block text-sm font-medium text-gray-400 mb-1.5">Assign To</label>
+            <AssigneeSelect
+              agentId={form.assigned_agent_id}
+              userId={form.assigned_user_id}
+              columnId={COLUMN.BACKLOG}
+              onChange={assignee => setForm(f => ({ ...f, ...assignee }))}
+              className="w-full bg-surface-3 border border-border rounded-lg px-3 py-2 text-sm text-gray-100 focus:outline-none focus:border-accent"
+            />
           </div>
 
           {showAutoComplete && (
@@ -127,7 +121,7 @@ export default function NewTaskModal() {
               <div>
                 <p className="text-sm font-medium text-gray-300">Auto-complete</p>
                 <p className="text-xs text-gray-500 mt-0.5">
-                  {form.auto_complete ? 'PR merged automatically → Testing' : 'PR sent to Human Action for review'}
+                  {form.auto_complete ? 'PR merged automatically → Verifying' : 'PR sent to Human Action for review'}
                 </p>
               </div>
               <div className={`rounded-full transition-colors shrink-0 ml-3 relative ${form.auto_complete ? 'bg-accent' : 'bg-surface-4'}`}

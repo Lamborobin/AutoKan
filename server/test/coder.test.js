@@ -5,8 +5,8 @@ const path = require('path');
 const { PROJECT_DIR, start, use, git, siblings, newProject, newRepo } = require('./helpers');
 
 const done = use('task_complete', { summary: 'Done.' });
+const built = use('task_complete', { summary: 'Done.', build_command: 'node build.js' });
 const action = use('invoke_action', { action: 'notify_all', params: {} });
-const BUILD = { name: 'x', version: '1.0.0', scripts: { build: 'node build.js' } };
 const BROKEN = "console.error('SyntaxError');process.exit(1)";
 const count = (logs, text) => logs.filter(l => l.action === 'note' && l.message.includes(text)).length;
 const LIVE = { fields: { metadata: '{}' } };
@@ -14,31 +14,41 @@ let app;
 before(async () => { app = await start(); });
 after(() => app.stop());
 
-for (const [name, files] of Object.entries({
-  'no package.json': {},
-  'no build script': { 'package.json': { name: 'x' } },
-  'a build that works': { 'package.json': BUILD, 'build.js': '' },
-})) {
+for (const [name, step, notBuilt] of [['no build step', done, 1], ['a build that works', built, 0]]) {
   test(`finishes with ${name}`, async () => {
-    newProject(files);
-    const { task, calls } = await app.run(`task_${name.replace(/\W/g, '')}`, 'perm_coding', [[done]]);
+    newProject({ 'build.js': '' });
+    const { task, calls, logs } = await app.run(`task_${name.replace(/\W/g, '')}`, 'perm_coding', [[step]]);
     assert.strictEqual(task.human_action_reason, 'PR ready for review');
     assert.strictEqual(calls.length, 1);
+    assert.strictEqual(count(logs, 'nothing was built'), notBuilt);
   });
 }
 
+test('a build tool that is not installed goes to Human Action at once', async () => {
+  newProject();
+  const { task, calls } = await app.run('task_notool', 'perm_coding', [[use('task_complete', { summary: 'Done.', build_command: 'no-such-tool build' })]]);
+  assert.match(task.human_action_reason, /no-such-tool is not installed/);
+  assert.strictEqual(calls.length, 1);
+});
+
+test('a failed build cannot be skipped by leaving the command out', async () => {
+  newProject({ 'build.js': BROKEN });
+  const { task } = await app.run('task_skipbuild', 'perm_coding', [[built], [done]]);
+  assert.match(task.human_action_reason, /does not build after 3 attempts/);
+});
+
 test('a broken build goes back to the agent, and actions wait until it works', async () => {
-  newProject({ 'package.json': BUILD, 'build.js': BROKEN });
+  newProject({ 'build.js': BROKEN });
   const fix = use('write_file', { path: 'build.js', content: '' });
-  const run = await app.run('task_fixed', 'perm_coding', [[done, action], [fix], [done, action]], { agentText: 'Run _notify_all_ when done.' });
+  const run = await app.run('task_fixed', 'perm_coding', [[built, action], [fix], [built, action]], { agentText: 'Run _notify_all_ when done.' });
   assert.strictEqual(run.task.human_action_reason, 'PR ready for review');
   assert.match(run.results(1)[0].output, /SyntaxError/);
   assert.strictEqual(count(run.logs, 'notify_all'), 1);
 });
 
 test('gives up after three broken builds', async () => {
-  newProject({ 'package.json': BUILD, 'build.js': BROKEN });
-  const { task, calls } = await app.run('task_broken', 'perm_coding', [[done]]);
+  newProject({ 'build.js': BROKEN });
+  const { task, calls } = await app.run('task_broken', 'perm_coding', [[built]]);
   assert.match(task.human_action_reason, /does not build after 3 attempts/);
   assert.strictEqual(calls.length, 3);
 });
@@ -88,10 +98,10 @@ test('auto-complete without permission to merge waits for a person', async () =>
   assert.strictEqual(task.column_id, 'col_humanaction');
 });
 
-test('auto-complete in a benchmark still goes to Testing', async () => {
+test('auto-complete in a benchmark still goes to Verifying', async () => {
   repoWithRemote();
   const { task } = await app.run('task_probemerge', 'perm_coding', [[done]], { fields: { auto_complete: 1 } });
-  assert.strictEqual(task.column_id, 'col_testing');
+  assert.strictEqual(task.column_id, 'col_verifying');
 });
 
 test('files outside the project cannot be read', async () => {
@@ -104,11 +114,11 @@ const half = use('bash', { command: 'echo half > half.txt' });
 for (const [name, steps] of Object.entries({
   stalled: [[half], [{ type: 'text', text: 'I stop here.' }]],
   asked: [[half], [use('request_human', { reason: 'Which colour?' })]],
-  unbuildable: [[half], [done]],
+  unbuildable: [[half], [built]],
   timeout: [[half], [done]],
 })) {
   test(`unfinished work is kept when the run ends without a result: ${name}`, async t => {
-    newRepo({ 'package.json': BUILD, 'build.js': BROKEN });
+    newRepo({ 'build.js': BROKEN });
     const now = Date.now;
     if (name === 'timeout') {
       let checks = 0;
@@ -163,7 +173,7 @@ test('a project can work straight in its main branch when it is allowed', async 
   repoWithRemote();
   const { task, system, message } = await app.run('task_direct', 'perm_coding', [[bash(commitFile)], [bash('git push -q origin HEAD:master')], [done]], live('git_push', 'git_push_shared'));
   assert.ok(system && message.includes('HEAD:<branch>'));
-  assert.strictEqual(task.column_id, 'col_testing');
+  assert.strictEqual(task.column_id, 'col_verifying');
   assert.strictEqual(git('log -1 --format=%s origin/master'), 'work');
 });
 

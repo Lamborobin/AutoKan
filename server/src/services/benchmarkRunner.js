@@ -47,14 +47,14 @@ const CAPABILITY_LABELS = {
 
 // Column a fresh probing task starts in per capability — mirrors the real runner
 // registry in runners.json (planning starts in Backlog, producing in In Progress,
-// verifying in Testing).
+// verifying in Verifying).
 const CAPABILITY_START_COLUMN = {
   [PLANNING_CAPABILITY]: 'col_backlog',
   [PRODUCING_CAPABILITY]: 'col_inprogress',
-  [VERIFYING_CAPABILITY]: 'col_testing',
+  [VERIFYING_CAPABILITY]: 'col_verifying',
   [CODING_CAPABILITY]: 'col_inprogress',
-  [CODE_TESTING_CAPABILITY]: 'col_testing',
-  [REGRESSION_TESTING_CAPABILITY]: 'col_testing',
+  [CODE_TESTING_CAPABILITY]: 'col_verifying',
+  [REGRESSION_TESTING_CAPABILITY]: 'col_verifying',
 };
 
 // How long pollAndScore waits before giving up on a run and marking it 'timeout'.
@@ -76,14 +76,13 @@ const CAPABILITY_POLL_TIMEOUT_MS = {
   [VERIFYING_CAPABILITY]: 300000,
   // Coding and test-running now have their own wall-clock caps too (implement_in_worktree:
   // 8min, test_with_retry: 5min), same escalate-on-cap pattern as Producing/Verifying —
-  // worst case is the cap plus one in-flight 150s call (≈10.5min / ≈7.5min). Kept
-  // generous well above that rather than tightened to match, since these also run real
-  // shell commands (installs, builds, test suites) whose own timing can vary more than
-  // a pure LLM-writing turn — a run that is still working is far more expensive to lose
+  // worst case is the cap plus one in-flight 150s call, plus builds (max_build_minutes,
+  // three attempts) or tests (max_test_minutes), which don't count against the cap. Kept
+  // above that (≈40.5min / ≈37.5min) — a run that is still working is far more expensive to lose
   // to a premature 'timeout' than one that sits a little longer.
-  [CODING_CAPABILITY]: 1800000,
-  [CODE_TESTING_CAPABILITY]: 1200000,
-  [REGRESSION_TESTING_CAPABILITY]: 1200000,
+  [CODING_CAPABILITY]: 2700000,
+  [CODE_TESTING_CAPABILITY]: 2700000,
+  [REGRESSION_TESTING_CAPABILITY]: 2700000,
 };
 
 function sleep(ms) { return new Promise(resolve => setTimeout(resolve, ms)); }
@@ -129,10 +128,9 @@ function snapshotContextVersion(subscriptionId, projectId) {
 // Any OTHER tool the agent called — one that doesn't determine the task's outcome,
 // just does something on the side (e.g. notify_all). These never touch task state, so
 // firedTool() below can't see them. Every such tool logs a plain 'note' entry instead
-// (the same convention runPlaceholder already used) — reading that convention back
-// here means a brand-new side-effect tool needs ZERO changes in this file to become
-// visible to the judge and the benchmark UI. Only add real detection logic (a rubric
-// field, a pass/fail check) if the tool's behaviour needs to be enforced, not just seen.
+// — reading that convention back here means a brand-new side-effect tool needs ZERO
+// changes in this file to become visible to the judge and the benchmark UI. Only add
+// real detection logic (a rubric field, a pass/fail check) if the tool's behaviour needs to be enforced, not just seen.
 function sideEffectsFired(logs) {
   return logs.filter(l => l.action === 'note').map(l => l.message);
 }

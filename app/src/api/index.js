@@ -66,6 +66,7 @@ export const tasksApi = {
   move: (id, column_id, message) => api.post(`/tasks/${id}/move`, { column_id, message }).then(r => r.data),
   startOptions: (id) => api.get(`/tasks/${id}/start-options`).then(r => r.data),
   start: (id, data) => api.post(`/tasks/${id}/start`, data).then(r => r.data),
+  stop: (id) => api.post(`/tasks/${id}/stop`).then(r => r.data),
   log: (id, action, message) => api.post(`/tasks/${id}/log`, { action, message }).then(r => r.data),
   delete: (id) => api.delete(`/tasks/${id}`).then(r => r.data),
   requestPmReview: (id) => api.post(`/tasks/${id}/request_pm_review`).then(r => r.data),

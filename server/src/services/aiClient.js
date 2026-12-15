@@ -33,6 +33,26 @@ function newUsageMeter(budgetUsd) {
   return { calls: 0, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, cost_usd: 0, budget_usd: budgetUsd ?? null, tools: [] };
 }
 
+class StoppedError extends Error {
+  constructor() {
+    super('A person stopped the agent.');
+    this.isStopped = true;
+  }
+}
+
+const isStopped = () => !!usageStore.getStore()?.signal?.aborted;
+
+function throwIfStopped() {
+  if (isStopped()) throw new StoppedError();
+}
+
+function onStop(callback) {
+  const signal = usageStore.getStore()?.signal;
+  if (!signal) return () => {};
+  signal.addEventListener('abort', callback, { once: true });
+  return () => signal.removeEventListener('abort', callback);
+}
+
 class CostLimitError extends Error {
   constructor(budget) {
     super(`Stopped: this run reached its cost limit of $${budget.toFixed(2)}.`);
@@ -43,6 +63,7 @@ class CostLimitError extends Error {
 // Every model call goes through here. The limit is checked BEFORE a call, so the
 // response already paid for is still used; the next call is the one that's refused.
 async function createMessage(params, options) {
+  throwIfStopped();
   const meter = usageStore.getStore();
   if (meter?.budget_usd != null && meter.cost_usd >= meter.budget_usd) throw new CostLimitError(meter.budget_usd);
   // No caching on a run's first call: writing the cache costs 25% extra and only pays
@@ -132,7 +153,14 @@ function withHardTimeout(run, ms, label) {
       reject(Object.assign(new Error(`${label} timed out after ${ms}ms`), { isTimeout: true }));
     }, ms);
   });
-  return Promise.race([run(controller.signal), timeout]).finally(() => clearTimeout(timer));
+  let release;
+  const stopped = new Promise((_, reject) => {
+    release = onStop(() => {
+      reject(new StoppedError());
+      controller.abort();
+    });
+  });
+  return Promise.race([run(controller.signal), timeout, stopped]).finally(() => { clearTimeout(timer); release(); });
 }
 
-module.exports = { API_TIMEOUT_MS, usageStore, newUsageMeter, createMessage, withHardTimeout, stopReason, actionsNamedIn };
+module.exports = { API_TIMEOUT_MS, usageStore, newUsageMeter, createMessage, withHardTimeout, stopReason, actionsNamedIn, isStopped, throwIfStopped, onStop };
