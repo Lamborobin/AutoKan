@@ -6,6 +6,7 @@ const { execSync, spawnSync } = require('child_process');
 const { PROJECT_DIR, start, use, git, siblings, newProject, newRepo, writeFiles } = require('./helpers');
 
 const run = (command, extra = {}) => use('run_tests', { label: 'Unit tests', command, ...extra });
+const judged = (extra = {}) => [use('task_complete', { criteria: [{ criterion: 'It works', status: 'met' }], has_tests: true, summary: 'MODEL TEXT.', ...extra })];
 const answer = (passed, extra = {}) => [use('task_complete', { passed, summary: 'MODEL TEXT.', ...extra })];
 const outcome = logs => logs.filter(l => ['tests_passed', 'tests_failed', 'human_action_requested'].includes(l.action));
 const PASS = { 'needs.js': "require('./package-x.js')", 'install.js': "require('fs').writeFileSync('package-x.js', '')", 'green.js': "console.log('fine')", 'red.js': "console.log('broken');process.exit(1)", 'slow.js': 'setInterval(() => {}, 1000)' };
@@ -16,24 +17,23 @@ before(async () => { app = await start(); });
 after(() => app.stop());
 
 for (const [name, steps, action, text] of [
-  ['several kinds pass', [[green, run('node green.js', { label: 'Integration tests' })], answer(true, { tests_total: 4, tests_passed: 4 })], 'tests_passed', 'Unit tests: passed. Integration tests: passed. 4 of 4 tests passed. MODEL TEXT.'],
-  ['tests that were not run are reported', [[green], answer(true, { not_run: 'End-to-end tests' })], 'tests_passed', 'Not run: End-to-end tests.'],
-  ['nothing was run', [answer(true)], 'human_action_requested', 'No tests were run.'],
-  ['the run was empty', [[green], answer(true, { tests_total: 0 })], 'human_action_requested', 'No tests were found'],
-  ['the model cannot turn red into green', [[red], [green], answer(true, { tests_total: 3, tests_passed: 3 })], 'tests_failed', 'Tests failed: Unit tests: failed. Unit tests: passed. MODEL TEXT.'],
-  ['the model cannot turn green into red', [[green], answer(false)], 'tests_passed', 'Unit tests: passed.'],
+  ['several kinds pass', [[green, run('node green.js', { label: 'Integration tests' })], judged({ tests_total: 4, tests_passed: 4 })], 'tests_passed', 'Unit tests: passed. Integration tests: passed. 4 of 4 tests passed. MODEL TEXT.'],
+  ['tests that were not run are reported', [[green], judged({ not_run: 'End-to-end tests' })], 'tests_passed', 'Not run: End-to-end tests.'],
+  ['nothing was run', [judged(), judged()], 'human_action_requested', 'No tests were run.'],
+  ['the run was empty', [[green], judged({ tests_total: 0 })], 'human_action_requested', 'No tests were run.'],
+  ['the model cannot turn red into green', [[red], [green], judged({ tests_total: 3, tests_passed: 3 })], 'human_action_requested', 'Unit tests: failed. Unit tests: passed.'],
   ['the result is kept when the AI call fails', [[red], { status: 400 }], 'human_action_requested', 'Unit tests: failed.'],
   ['the result is kept when the agent asks for help', [[red], [use('request_human', { reason: 'WHY' })]], 'human_action_requested', 'Unit tests: failed. WHY'],
-  ['the language is not installed', [[run('no-such-tool test')], answer(true)], 'human_action_requested', 'no-such-tool is not installed on this machine'],
-  ['a run without its packages is replaced when they are installed', [[run('node needs.js')], [run('node needs.js', { setup: 'node install.js' })], answer(true)], 'tests_passed', 'Unit tests: passed. MODEL TEXT.'],
-  ['a failed test is not replaced by running it again', [[run('node needs.js', { setup: 'node green.js' })], [run('node needs.js', { setup: 'node install.js' })], answer(true)], 'tests_failed', 'Unit tests: failed. Unit tests: passed.'],
-  ['packages cannot be installed', [[run('node green.js', { setup: 'node red.js' })], answer(true)], 'human_action_requested', 'packages could not be installed'],
-  ['tests that take too long are stopped', [[run('node slow.js', { max_minutes: 0.03 })], answer(true)], 'human_action_requested', 'stopped after 1 minute, so they have no result'],
+  ['the language is not installed', [[run('no-such-tool test')], judged()], 'human_action_requested', 'no-such-tool is not installed on this machine'],
+  ['a run without its packages is replaced when they are installed', [[run('node needs.js')], [run('node needs.js', { setup: 'node install.js' })], judged()], 'tests_passed', 'Unit tests: passed. MODEL TEXT.'],
+  ['a failed test is not replaced by running it again', [[run('node needs.js', { setup: 'node green.js' })], [run('node needs.js', { setup: 'node install.js' })], judged()], 'human_action_requested', 'Unit tests: failed. Unit tests: passed.'],
+  ['packages cannot be installed', [[run('node green.js', { setup: 'node red.js' })], judged()], 'human_action_requested', 'packages could not be installed'],
+  ['tests that take too long are stopped', [[run('node slow.js', { max_minutes: 0.03 })], judged()], 'human_action_requested', 'stopped after 1 minute, so there is no result'],
 ]) {
-  test(`Code Test Runner: ${name}`, async () => {
+  test(`Code Verifier: ${name}`, async () => {
     newProject(PASS);
-    const { task, logs } = await app.run(`task_${name.replace(/\W/g, '')}`, 'perm_coding_tester', steps);
-    assert.strictEqual(task.column_id, 'col_humanaction');
+    const { task, logs } = await app.run(`task_${name.replace(/\W/g, '')}`, 'perm_code_verifier', steps);
+    assert.strictEqual(task.column_id, action === 'tests_passed' ? 'col_done' : 'col_humanaction');
     assert.strictEqual(outcome(logs).length, 1);
     assert.strictEqual(outcome(logs)[0].action, action);
     assert.ok(outcome(logs)[0].message.includes(text), outcome(logs)[0].message);
@@ -42,7 +42,7 @@ for (const [name, steps, action, text] of [
 
 test('stopping slow tests also stops what they started', async () => {
   newProject({ 'parent.js': "require('child_process').spawn(process.execPath, ['child.js'], { stdio: 'ignore' });setInterval(() => {}, 1000)", 'child.js': "setInterval(() => require('fs').appendFileSync('alive.txt', 'x'), 100)" });
-  await app.run('task_tree', 'perm_coding_tester', [[run('node parent.js', { max_minutes: 0.05 })], answer(true)]);
+  await app.run('task_tree', 'perm_code_verifier', [[run('node parent.js', { max_minutes: 0.05 })], judged()]);
   const size = () => fs.statSync(path.join(PROJECT_DIR, 'alive.txt')).size;
   const before = size();
   assert.ok(before > 0);
@@ -52,14 +52,14 @@ test('stopping slow tests also stops what they started', async () => {
 
 test('the README and the files are sent, whatever the language', async () => {
   newProject({ 'README.md': 'Run make check.', 'src/App.cs': 'SOURCE', 'obj/x.cs': '' });
-  const { message, tools } = await app.run('task_readme', 'perm_coding_tester', [[use('request_human', { reason: 'WHY' })]]);
+  const { message, tools } = await app.run('task_readme', 'perm_code_verifier', [[use('request_human', { reason: 'WHY' })]]);
   assert.ok(message.includes('Run make check.') && message.includes('src/App.cs') && !message.includes('obj/x.cs'));
-  assert.deepStrictEqual(tools, ['read_file', 'run_tests', 'task_complete', 'request_human']);
+  assert.deepStrictEqual(tools, ['read_file', 'run_build', 'run_tests', 'task_complete', 'request_human']);
 });
 
 test('run_tests stays in the project and cannot push', async () => {
   newProject(PASS);
-  const { results } = await app.run('task_limits', 'perm_coding_tester', [[run('node green.js', { folder: '../..' }), run('git push origin x'), green], answer(true)]);
+  const { results } = await app.run('task_limits', 'perm_code_verifier', [[run('node green.js', { folder: '../..' }), run('git push origin x'), green], judged()]);
   assert.deepStrictEqual(results(1).map(r => !!r.error), [true, true, false]);
 });
 
@@ -70,12 +70,12 @@ test('the Regression Test Runner cannot pass on a failed run', async () => {
 });
 
 const hasDotnet = spawnSync('dotnet', ['--version']).status === 0;
-for (const [name, expected, action] of [['passes', 3, 'tests_passed'], ['fails', 4, 'tests_failed']]) {
+for (const [name, expected, action] of [['passes', 3, 'tests_passed'], ['fails', 4, 'human_action_requested']]) {
   test(`dotnet test ${name}`, { skip: !hasDotnet && 'dotnet is not installed' }, async () => {
     newProject();
     execSync('dotnet new xunit -n Sample.Tests -o . --no-restore', { cwd: PROJECT_DIR, stdio: 'pipe' });
     writeFiles({ 'UnitTest1.cs': `public class T { [Xunit.Fact] public void Adds() => Xunit.Assert.Equal(${expected}, 1 + 2); }` });
-    const { logs } = await app.run(`task_dotnet${name}`, 'perm_coding_tester', [[run('dotnet test')], answer(true)]);
+    const { logs } = await app.run(`task_dotnet${name}`, 'perm_code_verifier', [[run('dotnet test')], judged()]);
     assert.strictEqual(outcome(logs)[0].action, action, outcome(logs)[0].message);
   });
 }

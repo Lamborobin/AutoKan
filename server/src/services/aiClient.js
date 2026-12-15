@@ -60,6 +60,26 @@ class CostLimitError extends Error {
   }
 }
 
+const MAX_RESENDS = 2;
+const RESEND_WAIT_MS = 1000;
+
+function isShortBreak(err) {
+  return err?.status >= 500 || (err instanceof Anthropic.APIConnectionError);
+}
+
+async function sendToAi(params, options = {}) {
+  for (let resends = 0; ; resends++) {
+    try {
+      return await getClient().messages.create(params, { ...options, maxRetries: 0 });
+    } catch (err) {
+      if (!isShortBreak(err) || resends >= MAX_RESENDS || options.signal?.aborted) throw err;
+      const asked = Number(err.headers?.get?.('retry-after-ms'));
+      await new Promise(resolve => setTimeout(resolve, asked > 0 ? Math.min(asked, RESEND_WAIT_MS * 10) : RESEND_WAIT_MS * 2 ** resends));
+      if (options.signal?.aborted) throw err;
+    }
+  }
+}
+
 // Every model call goes through here. The limit is checked BEFORE a call, so the
 // response already paid for is still used; the next call is the one that's refused.
 async function createMessage(params, options) {
@@ -71,7 +91,7 @@ async function createMessage(params, options) {
   // from the second call, when the conversation is being re-sent.
   if (meter && meter.calls === 0) params = withoutCaching(params);
   params = withoutUnusedActionTool(params);
-  const response = await getClient().messages.create(params, options);
+  const response = await sendToAi(params, options);
   if (meter) {
     const u = response.usage || {};
     meter.calls++;
@@ -138,10 +158,9 @@ function describeApiError(err) {
 }
 
 // Guaranteed-independent timeout for a single LLM call. The SDK's own `{ timeout }`
-// was observed not cutting off a stuck call — the SDK retries timed-out requests
-// (maxRetries defaults to 2), so a per-request timeout can run ~3x its value. Racing
-// alone isn't enough either: an abandoned promise leaves the request running (and
-// retrying) in the background, still billing tokens. So `run` receives an AbortSignal
+// was observed not cutting off a stuck call. Racing
+// alone isn't enough either: an abandoned promise leaves the request running
+// in the background, still billing tokens. So `run` receives an AbortSignal
 // that is aborted when the deadline hits — the SDK treats a user abort as final and
 // does not retry it.
 function withHardTimeout(run, ms, label) {

@@ -121,7 +121,7 @@ export default function NewTaskModal() {
               <div>
                 <p className="text-sm font-medium text-gray-300">Auto-complete</p>
                 <p className="text-xs text-gray-500 mt-0.5">
-                  {form.auto_complete ? 'PR merged automatically → Verifying' : 'PR sent to Human Action for review'}
+                  {form.auto_complete ? 'PR merged when its checks pass → Verifying' : 'PR sent to Human Action for review'}
                 </p>
               </div>
               <div className={`rounded-full transition-colors shrink-0 ml-3 relative ${form.auto_complete ? 'bg-accent' : 'bg-surface-4'}`}

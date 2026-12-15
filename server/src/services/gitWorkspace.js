@@ -68,7 +68,8 @@ async function readBranches(task, repoPath, hasRemote) {
   }
   main = main || currentBranch(repoPath) || 'main';
   const shared = new Set([...remote.filter(name => name !== own), main, 'main', 'master']);
-  const start = remote.includes(main) ? `origin/${main}` : 'HEAD';
+  const from = [JSON.parse(task.metadata || '{}').start_branch, main].find(name => name && remote.includes(name));
+  const start = from ? `origin/${from}` : 'HEAD';
   return { own, main, shared, start, startCommit: git('rev-parse', start) };
 }
 
@@ -139,6 +140,50 @@ function removeWorktree(worktreePath, repoPath) {
   }
 }
 
+function addCheckout(dir, repoPath, commit) {
+  removeTestCheckout(dir, repoPath);
+  try {
+    gitIn(repoPath)('worktree', 'add', '--detach', dir, commit);
+  } catch (err) {
+    throw new Error(`the task's code could not be checked out for testing. ${err.message}`);
+  }
+  for (const name of fs.readdirSync(repoPath).filter(n => n.startsWith('.env'))) {
+    const target = path.join(dir, name);
+    if (!fs.existsSync(target)) fs.cpSync(path.join(repoPath, name), target, { recursive: true });
+  }
+  return dir;
+}
+
+function checkoutVersion(task, repoPath, commit, name) {
+  return addCheckout(`${worktreePathFor(task.id, repoPath)}-${name}`, repoPath, commit);
+}
+
+async function findMergedVersion(task, repoPath) {
+  const repo = detectRepo(repoPath);
+  if (!repo.isRepo) return null;
+  const { merged, task_base } = JSON.parse(task.metadata || '{}');
+  const git = gitIn(repoPath);
+  const read = ref => { try { return git('rev-parse', '--verify', '--quiet', `${ref}^{commit}`); } catch { return null; } };
+  const { main } = await readBranches(task, repoPath, repo.hasRemote);
+  const branch = merged?.branch || main;
+  const commit = (repo.hasRemote && read(`refs/remotes/origin/${branch}`)) || read(`refs/heads/${branch}`) || read('HEAD');
+  if (!commit) throw new Error(`the branch ${branch} could not be found.`);
+  const mergedCommit = (merged?.commit && read(merged.commit)) || null;
+  const before = (task_base && read(task_base)) || (mergedCommit && read(`${mergedCommit}^1`)) || null;
+  const own = taskBranch(task);
+  const ownTip = read(`refs/heads/${own}`) || read(`refs/remotes/origin/${own}`);
+  let isMerged = !!mergedCommit;
+  if (!isMerged && ownTip) {
+    try { git('merge-base', '--is-ancestor', ownTip, commit); isMerged = true; } catch {}
+  }
+  return { branch, commit, mergedCommit, before, isMerged };
+}
+
+function changesBetween(repoPath, before, commit) {
+  if (!before || !commit) return '';
+  try { return gitIn(repoPath)('diff', '--stat', '--patch', before, commit); } catch { return ''; }
+}
+
 async function checkoutForTesting(task, repoPath) {
   const repo = detectRepo(repoPath);
   if (!repo.isRepo) return null;
@@ -156,17 +201,7 @@ async function checkoutForTesting(task, repoPath) {
   }
   if (!commit) return null;
 
-  const dir = `${worktreePathFor(task.id, repoPath)}-test`;
-  removeTestCheckout(dir, repoPath);
-  try {
-    git(`worktree add --detach "${dir}" ${commit}`);
-  } catch (err) {
-    throw new Error(`the task's code could not be checked out for testing. ${err.message}`);
-  }
-  for (const name of fs.readdirSync(repoPath).filter(n => n.startsWith('.env'))) {
-    const target = path.join(dir, name);
-    if (!fs.existsSync(target)) fs.cpSync(path.join(repoPath, name), target, { recursive: true });
-  }
+  const dir = checkoutVersion(task, repoPath, commit, 'test');
   return { dir, branch, commit };
 }
 
@@ -191,4 +226,4 @@ function saveNewTests(task, checkout, files) {
   if (head !== checkout.commit) git('branch', '-f', checkout.branch, head);
 }
 
-module.exports = { detectRepo, worktreePathFor, taskBranch, currentBranch, readBranches, createWorktree, keepOnTaskBranch, isOnRemote, renameBranch, pushTargets, removeWorktree, checkoutForTesting, removeTestCheckout, saveNewTests };
+module.exports = { checkoutVersion, findMergedVersion, changesBetween, detectRepo, worktreePathFor, taskBranch, currentBranch, readBranches, createWorktree, keepOnTaskBranch, isOnRemote, renameBranch, pushTargets, removeWorktree, checkoutForTesting, removeTestCheckout, saveNewTests };

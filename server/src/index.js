@@ -18,6 +18,7 @@ const notificationsRouter = require('./routes/notifications');
 const benchmarkRouter = require('./routes/benchmark');
 const constantsRouter = require('./routes/constants');
 const { addClient } = require('./sse');
+const { watchPrs } = require('./services/pullRequests');
 
 const app = express();
 const PORT = process.env.PORT || 3001;
@@ -73,6 +74,7 @@ const db = getDb();
 // Only here, not inside getDb() itself — see orphanStuckBenchmarkRuns's own
 // comment in db/index.js for why this must stay out of the shared getDb() path.
 orphanStuckBenchmarkRuns(db);
+watchPrs();
 app.listen(PORT, () => {
   console.log(`\n🚀 AutoKan server running at http://localhost:${PORT}`);
   console.log(`   API health: http://localhost:${PORT}/api/health\n`);

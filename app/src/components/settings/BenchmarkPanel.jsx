@@ -116,9 +116,9 @@ const TOOL_LABELS_BY_CAPABILITY = {
     task_complete_fail: 'verified the document as failing',
   },
   perm_coding: { task_complete: 'implemented the change' },
-  perm_coding_tester: {
-    task_complete_pass: 'reported the tests passing',
-    task_complete_fail: 'reported the tests failing',
+  perm_code_verifier: {
+    task_complete_pass: 'approved the code',
+    task_complete_fail: 'did not approve the code',
   },
   perm_test_regression: {
     task_complete_pass: 'reported the regression check passing',
@@ -131,7 +131,7 @@ const CAPABILITY_LABELS = {
   perm_producing: 'Producing',
   perm_verifying: 'Verifying',
   perm_coding: 'Coding',
-  perm_coding_tester: 'Test running',
+  perm_code_verifier: 'Verifying code',
   perm_test_regression: 'Regression testing',
 };
 
@@ -348,7 +348,7 @@ function AgentOutput({ taskId, capability }) {
 
   const isPlanning = capability === 'perm_planning';
   const isVerifying = capability === 'perm_verifying';
-  const isTesting = ['perm_coding_tester', 'perm_test_regression'].includes(capability);
+  const isTesting = ['perm_code_verifier', 'perm_test_regression'].includes(capability);
   const isCoding = capability === 'perm_coding';
   // tasksApi.get() already returns pm_checklist parsed (server/src/routes/tasks.js) — don't re-parse it.
   const checklist = task?.pm_checklist || [];

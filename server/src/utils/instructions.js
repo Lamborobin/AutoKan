@@ -43,7 +43,7 @@ function scaffoldProjectInstructions(projectId, subscriptionId, clientMdContent 
     fs.writeFileSync(clientMd, body, 'utf8');
   }
 
-  const CODER_CAPS = 'perm_coding,perm_coding_tester,perm_test_regression';
+  const CODER_CAPS = 'perm_coding,perm_code_verifier,perm_test_regression';
   const projectMd = path.join(projectDir, 'project.md');
   if (!fs.existsSync(projectMd)) {
     const body = projectMdContent ?? '# Project Context\n\nAdd technical project context here — tech stack, coding conventions, architecture, domain rules.\n';

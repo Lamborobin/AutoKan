@@ -34,9 +34,10 @@ Human Action is the one column for everything that needs a person: a blocker, a 
 
 1. **Planning** starts when the Planner is assigned. A human signs off before work can begin.
 2. **Every other agent waits for an explicit Start**, where a human picks the agent and what it may do. A human can also own the task and do the work, or stop an agent at any time.
-3. **Code** must build before the Coder can finish; a failed build goes back to the same run. It then goes to Human Action for PR review, then to Verifying once approved or merged. With auto-complete it is merged and goes straight to Verifying. How branches are used is up to each project and written in its board context; the default is a branch per task and a PR.
-4. **Code tests** run in a temporary checkout of the task's own branch, or in the linked folder if there is none. They always end in Human Action, pass or fail.
-5. **Documents** go to Human Action for sign-off. Verification passes them to Done; a failure goes back once to the person or agent who wrote it, with the remarks, then to Human Action.
+3. **Code** must build before the Coder can finish; a failed build goes back to the same run. It then waits in Human Action until a person merges the PR, which the server notices by itself. With auto-complete the server merges it when the PR's own checks have passed. How branches are used is up to each project and written in its board context; the default is a branch per task and a PR.
+4. **Code** is verified after it is merged: the server builds the target branch and runs all its tests in a temporary checkout, and the agent checks the requirements one at a time. If something fails, the server tries the version before the task too. What the task broke goes back to the one who wrote it; what failed before goes to Human Action.
+5. **Documents** are verified as soon as they are written.
+6. **Approved work** is done. Work that is not approved goes back to the one who did it, with the remarks, and to Human Action the third time. A board can choose to have a person review before verifying, or approve before done.
 
 ## Cost
 

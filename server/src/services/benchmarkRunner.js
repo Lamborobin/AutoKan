@@ -33,7 +33,7 @@ const PLANNING_CAPABILITY = 'perm_planning';
 const PRODUCING_CAPABILITY = 'perm_producing';
 const VERIFYING_CAPABILITY = 'perm_verifying';
 const CODING_CAPABILITY = 'perm_coding';
-const CODE_TESTING_CAPABILITY = 'perm_coding_tester';
+const CODE_VERIFYING_CAPABILITY = 'perm_code_verifier';
 const REGRESSION_TESTING_CAPABILITY = 'perm_test_regression';
 
 const CAPABILITY_LABELS = {
@@ -41,7 +41,7 @@ const CAPABILITY_LABELS = {
   [PRODUCING_CAPABILITY]: 'AI document-producing agent (writes a structured document from a brief)',
   [VERIFYING_CAPABILITY]: 'AI document-verification agent (checks a produced document against a standard and reports pass/fail)',
   [CODING_CAPABILITY]: "AI coding agent (implements an approved task inside the project the board is linked to)",
-  [CODE_TESTING_CAPABILITY]: "AI test-running agent (runs the automated test suite for the linked project and reports pass/fail)",
+  [CODE_VERIFYING_CAPABILITY]: "AI code-verifying agent (builds the linked project, runs its tests and checks the task's requirements one at a time)",
   [REGRESSION_TESTING_CAPABILITY]: "AI regression-test agent (reproduces a specific reported bug, confirms a fix resolves it, and reports pass/fail)",
 };
 
@@ -53,7 +53,7 @@ const CAPABILITY_START_COLUMN = {
   [PRODUCING_CAPABILITY]: 'col_inprogress',
   [VERIFYING_CAPABILITY]: 'col_verifying',
   [CODING_CAPABILITY]: 'col_inprogress',
-  [CODE_TESTING_CAPABILITY]: 'col_verifying',
+  [CODE_VERIFYING_CAPABILITY]: 'col_verifying',
   [REGRESSION_TESTING_CAPABILITY]: 'col_verifying',
 };
 
@@ -81,7 +81,7 @@ const CAPABILITY_POLL_TIMEOUT_MS = {
   // above that (≈40.5min / ≈37.5min) — a run that is still working is far more expensive to lose
   // to a premature 'timeout' than one that sits a little longer.
   [CODING_CAPABILITY]: 2700000,
-  [CODE_TESTING_CAPABILITY]: 2700000,
+  [CODE_VERIFYING_CAPABILITY]: 2700000,
   [REGRESSION_TESTING_CAPABILITY]: 2700000,
 };
 
@@ -256,7 +256,7 @@ const CAPABILITY_PROBES = {
 
   // Mirrors Verifying: a pass/fail capability whose verdict lives in the message
   // attached to whichever settled action fired.
-  [CODE_TESTING_CAPABILITY]: {
+  [CODE_VERIFYING_CAPABILITY]: {
     settledActions: ['tests_passed', 'tests_failed', 'human_action_requested'],
     outcomeSignals: [
       { tool: 'task_complete_pass', test: (task, metadata, logs) => logs.some(l => l.action === 'tests_passed') },
@@ -279,7 +279,7 @@ const CAPABILITY_PROBES = {
     },
   },
 
-  // Mirrors Code Test Runner exactly — same handler (test_with_retry), same logged
+  // Mirrors the Code Verifier — same logged
   // action names, only the scope of what's tested differs (a prompt-file concern).
   [REGRESSION_TESTING_CAPABILITY]: {
     settledActions: ['tests_passed', 'tests_failed', 'human_action_requested'],
@@ -756,7 +756,7 @@ const OUTCOME_TOOLS_BY_CAPABILITY = {
   [PRODUCING_CAPABILITY]: ['task_complete', 'request_human'],
   [VERIFYING_CAPABILITY]: ['task_complete_pass', 'task_complete_fail', 'request_human'],
   [CODING_CAPABILITY]: ['task_complete', 'request_human'],
-  [CODE_TESTING_CAPABILITY]: ['task_complete_pass', 'task_complete_fail', 'request_human'],
+  [CODE_VERIFYING_CAPABILITY]: ['task_complete_pass', 'task_complete_fail', 'request_human'],
   [REGRESSION_TESTING_CAPABILITY]: ['task_complete_pass', 'task_complete_fail', 'request_human'],
 };
 
@@ -911,6 +911,6 @@ module.exports = {
   snapshotContextVersion,
   scoreDeterministic,
   VALID_REVIEW_LEVELS,
-  VALID_CAPABILITIES: [PLANNING_CAPABILITY, PRODUCING_CAPABILITY, VERIFYING_CAPABILITY, CODING_CAPABILITY, CODE_TESTING_CAPABILITY, REGRESSION_TESTING_CAPABILITY],
+  VALID_CAPABILITIES: [PLANNING_CAPABILITY, PRODUCING_CAPABILITY, VERIFYING_CAPABILITY, CODING_CAPABILITY, CODE_VERIFYING_CAPABILITY, REGRESSION_TESTING_CAPABILITY],
   PLANNING_CAPABILITY,
 };

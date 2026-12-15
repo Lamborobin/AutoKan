@@ -119,6 +119,7 @@ function applySchema(db) {
       client_path TEXT,
       sector TEXT DEFAULT 'software',
       hidden_capability_ids TEXT DEFAULT '[]',
+      flow_settings TEXT DEFAULT '{}',
       archived_at DATETIME,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
       updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
@@ -332,7 +333,7 @@ function applySchema(db) {
       subscription_id TEXT NOT NULL REFERENCES subscriptions(id) ON DELETE CASCADE,
       project_id TEXT REFERENCES projects(id) ON DELETE CASCADE,
       layer TEXT NOT NULL CHECK(layer IN ('workspace','board')),
-      capability TEXT NOT NULL DEFAULT 'perm_planning' CHECK(capability IN ('perm_planning','perm_producing','perm_verifying','perm_coding','perm_coding_tester','perm_test_regression')),
+      capability TEXT NOT NULL DEFAULT 'perm_planning' CHECK(capability IN ('perm_planning','perm_producing','perm_verifying','perm_coding','perm_code_verifier','perm_test_regression')),
       rule_reference TEXT,
       title TEXT NOT NULL,
       description TEXT NOT NULL,

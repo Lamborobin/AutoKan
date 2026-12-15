@@ -48,7 +48,7 @@
       "agent_id": "agent_verifier",
       "name": "Document Verifier",
       "role": "verifier",
-      "model": "claude-sonnet-5",
+      "model": "claude-opus-5",
       "thinking": "adaptive",
       "color": "#10b981",
       "description": "Reads documents and files, checks structure and content against defined criteria, and produces a pass/fail verification report. Never modifies source files.",
@@ -60,16 +60,16 @@
     {
       "id": "tpl_test",
       "agent_id": "agent_test",
-      "name": "Tester",
+      "name": "Code Verifier",
       "role": "tester",
-      "model": "claude-sonnet-5",
+      "model": "claude-opus-5",
       "thinking": "disabled",
       "color": "#8b5cf6",
-      "description": "Runs the project's tests and explains what went wrong when they fail.",
+      "description": "Checks that a merged task does what was asked, and that the project still builds and passes its tests.",
       "template_system_prompt": null,
-      "personality_file": "instructions/run-code-tests.md",
+      "personality_file": "instructions/code-verifier.md",
       "permissions": ["task:read", "task:move", "task:update:status", "task:update:progress", "task:log", "task:request_human"],
-      "role_ids": ["perm_coding_tester", "role_access_verifying"]
+      "role_ids": ["perm_code_verifier", "role_access_verifying"]
     },
     {
       "id": "tpl_test_regression",
@@ -112,7 +112,7 @@
       "template_id": "tpl_verifier",
       "name": "Compliance Checker",
       "role": "verifier",
-      "model": "claude-sonnet-5",
+      "model": "claude-opus-5",
       "color": "#10b981",
       "description": "Verifies documents against Nordstahl's quality standards and ISO 9001 / ISO 45001 compliance criteria. Produces a structured pass/fail report.",
       "role_ids": ["perm_verifying", "role_access_verifying"]
@@ -145,7 +145,7 @@
       "template_id": "tpl_verifier",
       "name": "Clinical Governance Checker",
       "role": "verifier",
-      "model": "claude-sonnet-5",
+      "model": "claude-opus-5",
       "color": "#10b981",
       "description": "Verifies documents against Norvik Health's clinical document standard and patient-safety criteria. Produces a structured pass/fail report.",
       "role_ids": ["perm_verifying", "role_access_verifying"]
@@ -178,7 +178,7 @@
       "template_id": "tpl_verifier",
       "name": "Compliance Reviewer",
       "role": "verifier",
-      "model": "claude-sonnet-5",
+      "model": "claude-opus-5",
       "description": "Verifies documents against Meridian Capital's document standard and regulatory criteria. Produces a structured pass/fail report.",
       "color": "#10b981",
       "role_ids": ["perm_verifying", "role_access_verifying"]
@@ -211,7 +211,7 @@
       "template_id": "tpl_verifier",
       "name": "Regelefterlevnadsgranskare",
       "role": "verifier",
-      "model": "claude-sonnet-5",
+      "model": "claude-opus-5",
       "description": "Granskar dokument mot Nordvik Kredits dokumentstandard och regulatoriska kriterier. Tar fram en strukturerad godkänd/underkänd-rapport.",
       "color": "#10b981",
       "role_ids": ["perm_verifying", "role_access_verifying"]
@@ -242,12 +242,12 @@
     {
       "id": "agent_test_velour",
       "template_id": "tpl_test",
-      "name": "Tester",
+      "name": "Code Verifier",
       "role": "tester",
-      "model": "claude-sonnet-5",
+      "model": "claude-opus-5",
       "color": "#8b5cf6",
-      "description": "Runs tests for the Velour board.",
-      "role_ids": ["perm_coding_tester", "role_access_verifying"]
+      "description": "Checks merged code for the Velour board.",
+      "role_ids": ["perm_code_verifier", "role_access_verifying"]
     },
     {
       "id": "agent_test_regression_velour",

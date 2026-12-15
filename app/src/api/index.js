@@ -79,6 +79,7 @@ export const tasksApi = {
   reject: (id, data) => api.post(`/tasks/${id}/reject`, data).then(r => r.data),
   archive: (id) => api.post(`/tasks/${id}/archive`).then(r => r.data),
   unarchive: (id) => api.post(`/tasks/${id}/unarchive`).then(r => r.data),
+  verifyAgain: (id) => api.post(`/tasks/${id}/verify_again`).then(r => r.data),
   approvePr: (id) => api.post(`/tasks/${id}/approve_pr`).then(r => r.data),
   checkPr: (id) => api.get(`/tasks/${id}/check_pr`).then(r => r.data),
   syncGithub: (id, manual = false) => api.post(`/tasks/${id}/sync_github`, { manual }).then(r => r.data),

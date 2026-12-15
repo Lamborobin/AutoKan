@@ -5,12 +5,8 @@ Planned but not built, in priority order.
 ## Next
 
 - **Fix the code against the role specs** — take one file in `dev/roles/` at a time, read all of it and compare it with the code. Anything that differs is a bug to fix. Remove the file from this list when it matches.
-  - `README.md` — the next agent starting by itself, and the two settings that add a person, "Review before verifying" and "Approve before done", per board and both off. Today every produced document and every passed test waits for a person. Verifiers get another model than the producer in the agent templates. The three-attempt rule for every agent, and no new try when a quota or rate limit is reached. Today the AI library also resends those calls.
+  - `README.md` — only what is planned below is left: a board that starts work without a person, specialists and more than one verifier on a task.
   - `planner.md` — also remove the old routes that let an outside caller act as the Planner.
-  - `coder.md` — Auto-complete merges the moment the PR is opened, without waiting for the customer's pipeline. Human Action says "PR ready for review" even when the PR could not be opened or the folder has no git. A merged PR is only noticed when someone opens the task, and the approve button moves the task to Verifying without checking the merge. Add to its instruction file: "Write or update tests for what you change, the way the project already does it. A bug fix gets a test that fails without the fix."
-  - `code-verifier.md` — called Code Test Runner in the code today, so the role, its instruction file and the benchmark change name too. It verifies the task against its requirements as well as running the tests, and it tests the branch the code was merged into instead of the task's own branch.
-  - `document-producer.md`
-  - `document-verifier.md` — when the one who wrote the document can't get it back, it goes to another writer on the board today, not to Human Action.
 - **A person as verifier** — a person can verify by commenting and moving the task. Give them the same two choices a verifying agent has, Approve and Send back with feedback, so the feedback reaches the one who did the work and counts as an attempt.
 - **Start without a person** — a setting per board, off from the start, that starts the work when the Planner is done, with permissions set on the board.
 - **Remove the Regression Test Runner** — the Coder writes the test for a bug fix and the Code Verifier runs it. Agents that have the role today need another role or are removed, decided by a person.

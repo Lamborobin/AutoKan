@@ -10,7 +10,9 @@ const { broadcast } = require('../sse');
 const { sendMentionEmail } = require('../services/emailService');
 const { createNotification } = require('../services/notificationsService');
 const { PROJECT_ROOT } = require('../utils/instructions');
-const { canAgentBeInColumn, settleOwner, isBoardMember, userName } = require('../utils/assignment');
+const { canAgentBeInColumn, settleOwner, previousWorker, isBoardMember, userName } = require('../utils/assignment');
+const { patchMetadata } = require('../services/taskFlow');
+const { checkPr, prWasMerged } = require('../services/pullRequests');
 
 const router = express.Router();
 
@@ -408,6 +410,7 @@ router.post('/:id/start', requirePermission('task:create'), (req, res) => {
 
   db.prepare('UPDATE tasks SET assigned_agent_id = ?, assigned_user_id = NULL, allowed_effects = ? WHERE id = ?')
     .run(agentId, JSON.stringify(effects), task.id);
+  patchMetadata(db, task.id, { attempts: undefined });
 
   const actor = req.agent && db.prepare('SELECT id FROM agents WHERE id = ?').get(req.agent.id) ? req.agent.id : null;
   db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, message) VALUES (?, ?, ?, ?, ?)`)
@@ -555,67 +558,57 @@ router.post('/:id/request_human', requirePermission('task:request_human'), (req,
   notifyHumanActionMembers(db, task.id, reason || 'Human action required').catch(() => {});
 });
 
-// POST /tasks/:id/approve_pr — human approves the PR, moves task to Verifying
-router.post('/:id/approve_pr', requirePermission('task:approve'), (req, res) => {
+// POST /tasks/:id/verify_again — run the last check again from the beginning
+router.post('/:id/verify_again', requirePermission('task:create'), (req, res) => {
   const db = getDb();
   const task = db.prepare('SELECT * FROM tasks WHERE id = ?').get(req.params.id);
   if (!task) return res.status(404).json({ error: 'Task not found' });
   if (task.column_id !== 'col_humanaction') return res.status(400).json({ error: 'Task is not in Human Action' });
-  if (!task.pr_url) return res.status(400).json({ error: 'No PR URL on this task' });
+  const working = workingAgent(task, db);
+  if (working) return res.status(409).json({ error: `${working} is already working on this task.` });
+  const verifier = previousWorker(db, task, 'col_verifying');
+  if (!verifier?.agent_id) return res.status(400).json({ error: 'No agent has checked this task, so there is nothing to run again' });
 
-  db.prepare(`UPDATE tasks SET column_id = 'col_verifying', requires_human_action = 0, human_action_reason = NULL WHERE id = ?`)
-    .run(task.id);
+  db.prepare("UPDATE tasks SET column_id = 'col_verifying', assigned_agent_id = ?, assigned_user_id = NULL, allowed_effects = ?, requires_human_action = 0, human_action_reason = NULL WHERE id = ?")
+    .run(verifier.agent_id, verifier.allowed_effects, task.id);
+  patchMetadata(db, task.id, { attempts: undefined });
+  db.prepare('INSERT INTO task_logs (id, task_id, agent_id, action, from_column, to_column, message) VALUES (?, ?, NULL, ?, ?, ?, ?)')
+    .run(uuidv4(), task.id, 'moved', 'col_humanaction', 'col_verifying', `Checked again by ${verifier.name}`);
 
-  db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, from_column, to_column, message) VALUES (?, ?, ?, ?, ?, ?, ?)`)
-    .run(uuidv4(), task.id, null, 'pr_approved', 'col_humanaction', 'col_verifying', `PR approved, moved to Verifying`);
-  settleOwner(db, task.id, 'col_humanaction');
-
-  const updated = db.prepare('SELECT * FROM tasks WHERE id = ?').get(task.id);
-  const fmtUpdated = fmt(updated);
-  res.json(fmtUpdated);
-  broadcast('task_updated', { task: fmtUpdated });
+  const updated = fmt(db.prepare('SELECT * FROM tasks WHERE id = ?').get(task.id));
+  res.json(updated);
+  broadcast('task_updated', { task: updated });
+  triggerRunner(task.id);
 });
 
-// GET /tasks/:id/check_pr — check GitHub; if merged, auto-advance to Verifying
+// POST /tasks/:id/approve_pr — a person says the PR is merged
+router.post('/:id/approve_pr', requirePermission('task:approve'), async (req, res, next) => {
+  try {
+    const db = getDb();
+    const read = () => db.prepare('SELECT * FROM tasks WHERE id = ?').get(req.params.id);
+    const task = read();
+    if (!task) return res.status(404).json({ error: 'Task not found' });
+    if (task.column_id !== 'col_humanaction') return res.status(400).json({ error: 'Task is not in Human Action' });
+    if (!task.pr_url) return res.status(400).json({ error: 'No PR URL on this task' });
+
+    const status = await checkPr(db, task);
+    if (status === 'open') return res.status(409).json({ error: 'The pull request is not merged yet. Merge it first.' });
+    if (status === 'closed') return res.status(409).json({ error: 'The pull request was closed without being merged.' });
+    if (read().column_id === 'col_humanaction') prWasMerged(db, read(), null);
+    res.json(fmt(read()));
+  } catch (err) {
+    next(err);
+  }
+});
+
+// GET /tasks/:id/check_pr — if the PR is merged, the task goes to Verifying
 router.get('/:id/check_pr', requirePermission('task:approve'), async (req, res, next) => {
   try {
     const db = getDb();
-    const task = db.prepare('SELECT * FROM tasks WHERE id = ?').get(req.params.id);
-    if (!task) return res.status(404).json({ error: 'Task not found' });
-    if (!task.pr_url) return res.json({ merged: false });
-
-    const prMatch = task.pr_url.match(/github\.com\/([^/]+)\/([^/]+)\/pull\/(\d+)/);
-    if (!prMatch) return res.json({ merged: false });
-
-    const [, owner, repo, prNumber] = prMatch;
-    const headers = { 'User-Agent': 'AutoKan', 'Accept': 'application/vnd.github.v3+json' };
-    if (process.env.GITHUB_TOKEN) headers['Authorization'] = `token ${process.env.GITHUB_TOKEN}`;
-
-    let prData = null;
-    try {
-      const resp = await fetch(`https://api.github.com/repos/${owner}/${repo}/pulls/${prNumber}`, { headers });
-      if (resp.ok) prData = await resp.json();
-    } catch { /* network error — treat as not merged */ }
-
-    if (!prData || !prData.merged_at) return res.json({ merged: false });
-
-    // Always record the pr_approved event so the UI knows not to re-check on future opens
-    const alreadyLogged = db.prepare(`SELECT id FROM task_logs WHERE task_id = ? AND action = 'pr_approved'`).get(task.id);
-    if (!alreadyLogged) {
-      db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, from_column, to_column, message) VALUES (?, ?, ?, ?, ?, ?, ?)`)
-        .run(uuidv4(), task.id, null, 'pr_approved', task.column_id, 'col_verifying', 'PR merged on GitHub');
-    }
-
-    if (task.column_id === 'col_humanaction') {
-      db.prepare(`UPDATE tasks SET column_id = 'col_verifying', requires_human_action = 0, human_action_reason = NULL WHERE id = ?`)
-        .run(task.id);
-      settleOwner(db, task.id, 'col_humanaction');
-    }
-
-    const updated = db.prepare('SELECT * FROM tasks WHERE id = ?').get(task.id);
-    const fmtUpdated = fmt(updated);
-    res.json({ merged: true, task: fmtUpdated });
-    broadcast('task_updated', { task: fmtUpdated });
+    const read = () => db.prepare('SELECT * FROM tasks WHERE id = ?').get(req.params.id);
+    if (!read()) return res.status(404).json({ error: 'Task not found' });
+    const status = read().pr_url ? await checkPr(db, read()) : 'unknown';
+    res.json({ merged: status === 'merged', task: fmt(read()) });
   } catch (err) {
     next(err);
   }
@@ -676,25 +669,11 @@ router.post('/:id/sync_github', requireAuth, async (req, res, next) => {
     };
 
     let added = 0;
-    let merged = false;
 
-    // 1. PR status — check if merged, auto-advance task if needed
     const prData = await ghGet(`/repos/${owner}/${repo}/pulls/${prNumber}`);
-    if (prData?.merged_at) {
-      merged = true;
-      const alreadyLogged = db.prepare(`SELECT id FROM task_logs WHERE task_id = ? AND action = 'pr_approved'`).get(task.id);
-      if (!alreadyLogged) {
-        db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, from_column, to_column, message) VALUES (?, ?, NULL, ?, ?, ?, ?)`)
-          .run(uuidv4(), task.id, 'pr_approved', task.column_id, 'col_verifying', 'PR merged on GitHub');
-        added++;
-      }
-      if (task.column_id === 'col_humanaction') {
-        db.prepare(`UPDATE tasks SET column_id = 'col_verifying', requires_human_action = 0, human_action_reason = NULL WHERE id = ?`)
-          .run(task.id);
-        settleOwner(db, task.id, 'col_humanaction');
-        const advanced = db.prepare('SELECT * FROM tasks WHERE id = ?').get(task.id);
-        broadcast('task_updated', { task: fmt(advanced) });
-      }
+    const merged = !!prData?.merged_at;
+    if (merged) {
+      await checkPr(db, task);
     }
 
     // 2. Comments — collect unique commenters across thread, reviews, and inline comments.
@@ -762,8 +741,7 @@ router.post('/:id/sync_github', requireAuth, async (req, res, next) => {
     }
 
     const syncedAt = new Date().toISOString();
-    metadata.github_synced_at = syncedAt;
-    db.prepare('UPDATE tasks SET metadata = ? WHERE id = ?').run(JSON.stringify(metadata), task.id);
+    patchMetadata(db, task.id, { github_synced_at: syncedAt });
 
     const updatedTask = merged ? fmt(db.prepare('SELECT * FROM tasks WHERE id = ?').get(task.id)) : null;
     res.json({ added, synced_at: syncedAt, merged, logs: getLogs(), ...(updatedTask ? { task: updatedTask } : {}) });

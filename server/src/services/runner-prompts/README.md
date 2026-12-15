@@ -10,7 +10,7 @@ The steps each agent is given together with the task. They are part of the runne
 | `clarify-followup.md` | Planner, after an answer |
 | `clarify-final-review.md` | Planner, when every checklist item is resolved |
 | `implement-in-worktree.md` | Coder |
-| `run-tests.md` | Code Test Runner |
+| `verify-code.md` | Code Verifier |
 | `test-with-retry.md` | Regression Test Runner |
 | `produce-document.md` | Document Producer |
 | `verify-document.md` | Document Verifier |

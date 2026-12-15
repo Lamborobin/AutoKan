@@ -73,11 +73,13 @@ test('an agent is unassigned when the task moves to a column it does not work in
   assert.deepStrictEqual(notes(task.id), [`${coder.name} was unassigned because it does not work in Verifying`]);
 });
 
-test('an approved PR leaves the Coder behind', async () => {
+test('a PR that cannot be read counts as merged when a person says so', async t => {
+  t.mock.method(require('../src/services/github'), 'readPr', async () => null);
+  t.mock.method(require('../src/services/agentRunner'), 'triggerRunner', () => {});
   const task = await newTask({ assigned_agent_id: agentWith('perm_coding').id });
   app.db.prepare("UPDATE tasks SET column_id = 'col_humanaction', pr_url = 'https://github.com/a/b/pull/1' WHERE id = ?").run(task.id);
   const { status, body } = await call('POST', `/tasks/${task.id}/approve_pr`);
-  assert.deepStrictEqual([status, body.column_id, body.assigned_agent_id], [200, 'col_verifying', null]);
+  assert.deepStrictEqual([status, body.column_id, body.assigned_agent_id], [200, 'col_verifying', agentWith('perm_code_verifier').id]);
 });
 
 test('a task cannot be moved, reassigned or started again while an agent works on it', async () => {
@@ -106,7 +108,7 @@ async function until(check) {
 }
 
 const COLUMN_OF = { perm_planning: 'col_backlog', perm_coding: 'col_inprogress', perm_producing: 'col_inprogress' };
-for (const capability of ['perm_planning', 'perm_coding', 'perm_coding_tester', 'perm_test_regression', 'perm_producing', 'perm_verifying']) {
+for (const capability of ['perm_planning', 'perm_coding', 'perm_code_verifier', 'perm_test_regression', 'perm_producing', 'perm_verifying']) {
   test(`${capability}: a person can stop it while it waits for the AI`, async () => {
     newRepo({ 'a.txt': 'x', 'docs/a.md': 'x' });
     const id = `task_stop_${capability}`;
@@ -129,7 +131,7 @@ for (const capability of ['perm_planning', 'perm_coding', 'perm_coding_tester', 
 for (const [name, capability, tool] of [
   ['command', 'perm_coding', command => use('bash', { command })],
   ['build', 'perm_coding', command => use('task_complete', { summary: 'Done', build_command: command })],
-  ['test run', 'perm_coding_tester', command => use('run_tests', { label: 'Tests', command })],
+  ['test run', 'perm_code_verifier', command => use('run_tests', { label: 'Tests', command })],
 ]) {
   test(`stopping ends a ${name} that is running`, async () => {
     const marker = path.join(PROJECT_DIR, '..', `_autokan_marker_${process.pid}`).replace(/\\/g, '/');
@@ -176,7 +178,7 @@ const owner = task => [task.column_id, task.assigned_agent_id, task.assigned_use
 
 test('a task that goes back is given to the agent who did the work, with the same permissions', async () => {
   const coder = agentWith('perm_coding').id;
-  const tester = agentWith('perm_coding_tester').id;
+  const tester = agentWith('perm_code_verifier').id;
   const task = await newTask({ assigned_agent_id: coder, allowed_effects: ['git_push'] });
   await move(task.id, 'col_verifying');
   await call('PATCH', `/tasks/${task.id}`, { assigned_agent_id: tester });
@@ -190,7 +192,7 @@ test('a task that goes back is given to the agent who did the work, with the sam
 test('a task that goes back is given to the person who did the work, who is notified', async () => {
   const task = await newTask({ assigned_user_id: 'usr_test' });
   await move(task.id, 'col_verifying');
-  await call('PATCH', `/tasks/${task.id}`, { assigned_agent_id: agentWith('perm_coding_tester').id });
+  await call('PATCH', `/tasks/${task.id}`, { assigned_agent_id: agentWith('perm_code_verifier').id });
   app.db.prepare("DELETE FROM notifications").run();
   assert.deepStrictEqual(owner(await move(task.id, 'col_inprogress')), ['col_inprogress', null, 'usr_test']);
   assert.strictEqual(app.db.prepare("SELECT title FROM notifications WHERE user_id = 'usr_test'").get().title, 'Task sent back to you');
@@ -217,7 +219,7 @@ test('a rejected document goes back to the person who wrote it, and no agent sta
   app.db.prepare("INSERT INTO tasks (id, title, description, column_id, project_id, assigned_user_id, metadata) VALUES (?, 'Title', 'TEXT', 'col_inprogress', 'prj_health01', 'usr_test', '{}')").run(id);
   await move(id, 'col_verifying');
   app.db.prepare('UPDATE tasks SET assigned_user_id = NULL WHERE id = ?').run(id);
-  const { task, calls } = await app.run(id, 'perm_verifying', [rejected]);
+  const { task, calls } = await app.run(id, 'perm_verifying', [rejected], { fields: { metadata: '{}' } });
   assert.deepStrictEqual(owner(task), ['col_inprogress', null, 'usr_test']);
   assert.strictEqual(calls.length, 1);
   assert.match(app.db.prepare("SELECT body FROM notifications WHERE link = ? ORDER BY rowid DESC").get(`?task=${id}`).body, /A section is missing/);

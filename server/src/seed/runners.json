@@ -13,6 +13,7 @@
     },
     {
       "id": "perm_coding",
+      "produces": "code",
       "label": "Coder",
       "description": "Implements code that satisfies an approved task, inside the board's own linked folder. Defaults to human action on hindrance.",
       "color": "#ec4899",
@@ -22,11 +23,12 @@
       "is_coder": true
     },
     {
-      "id": "perm_coding_tester",
-      "label": "Code Test Runner",
-      "description": "Runs the project's automated test suite and reports pass/fail. Narrow scope — escalates anything that needs non-shell verification.",
+      "id": "perm_code_verifier",
+      "verifies": "code",
+      "label": "Code Verifier",
+      "description": "Checks merged code against the task's requirements, and builds the project and runs its tests. Never changes code.",
       "color": "#8b5cf6",
-      "write_access": "*.test.*, *.spec.*, __tests__/, test/",
+      "write_access": null,
       "context_docs": ["docs/rules.md"],
       "is_coder": true
     },
@@ -41,15 +43,17 @@
     },
     {
       "id": "perm_producing",
+      "produces": "documents",
       "label": "Document Producer",
       "description": "Produces structured documents, SOPs, checklists, and summaries as markdown output in the board's linked folder. Used for non-software sectors where the deliverable is a document rather than code.",
       "color": "#f59e0b",
-      "write_access": "{clientPath}/docs/",
+      "write_access": "{clientPath}/",
       "context_docs": ["docs/rules.md"],
       "is_coder": false
     },
     {
       "id": "perm_verifying",
+      "verifies": "documents",
       "label": "Document Verifier",
       "description": "Reads documents and files from the board's linked folder, checks structure and content against criteria in instruction files, and produces a pass/fail verification report. Never writes to source files.",
       "color": "#10b981",
@@ -84,22 +88,21 @@
       "use_worktree": true,
       "max_iterations": 30,
       "max_build_minutes": 10,
-      "description": "Developer implements task in a git worktree, pushes feature branch, server opens a PR. Auto-merges if task.auto_complete = true."
+      "description": "Developer implements task in a git worktree, pushes feature branch, server opens a PR. With auto-complete the server merges it when the PR's own checks have passed."
     },
     {
-      "id": "runner_run_code_tests",
-      "capability": "perm_coding_tester",
+      "id": "runner_verify_code",
+      "capability": "perm_code_verifier",
       "column": "col_verifying",
-      "personality_file": "instructions/run-code-tests.md",
-      "handler": "test_with_retry",
-      "verdict_from_scripts": true,
-      "tools": "testing_tools",
-      "model_default": "claude-sonnet-5",
-      "max_run_cost_usd": 0.1,
+      "personality_file": "instructions/code-verifier.md",
+      "handler": "verify_code",
+      "tools": "code_verifying_tools",
+      "model_default": "claude-opus-5",
+      "max_run_cost_usd": 0.3,
       "use_worktree": false,
       "max_iterations": 30,
       "max_test_minutes": 30,
-      "description": "Finds out how the project is tested, runs its tests and reports the result, whatever the language. The test run decides the outcome; the agent follows its instructions and explains any failure. No automatic hand-off to the developer on fail — every failure goes to Human Action so a person decides what runs next."
+      "description": "Verifies a task after its code is merged. The server builds the project and runs all its tests, and the agent checks the requirements one at a time. Approved work is done; work with a fault goes back to the one who wrote it."
     },
     {
       "id": "runner_run_regression_tests",
@@ -126,7 +129,7 @@
       "max_run_cost_usd": 0.15,
       "use_worktree": false,
       "max_iterations": 30,
-      "description": "Writes a structured markdown document into the board's own linked folder (docs/ subfolder) using the board's own document-standard context, then hands off to Human Action for sign-off. Sector-agnostic — no per-sector branching in the handler. Requires the board to be linked to a folder/repo (Board settings → Connections) — escalates to Human Action if not."
+      "description": "Writes a new document in the board's linked folder, following the board's document standard, and hands it to the Document Verifier. Requires the board to be linked to a folder or repo (Board settings → Connections)."
     },
     {
       "id": "runner_verify_document",
@@ -135,12 +138,11 @@
       "personality_file": "instructions/document-verifier.md",
       "handler": "verify_document",
       "tools": "verifying_tools",
-      "model_default": "claude-sonnet-5",
-      "max_run_cost_usd": 0.1,
+      "model_default": "claude-opus-5",
+      "max_run_cost_usd": 0.2,
       "use_worktree": false,
       "max_iterations": 30,
-      "max_retries": 1,
-      "description": "Reads the produced document plus the board's document-standard context and checks it against acceptance criteria. Read-only — never writes to client files. Fails retry once before escalating."
+      "description": "Checks the document against the board's document standard and the acceptance criteria. Never writes. Work that is not approved goes back to the one who wrote it, up to three times."
     }
   ]
 }

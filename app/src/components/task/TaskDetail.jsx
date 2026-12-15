@@ -8,10 +8,14 @@ import { AssigneeSelect } from '../shared/Assignee';
 import StopRunButton from '../shared/StopRunButton';
 import DocumentViewerModal from '../shared/DocumentViewerModal';
 import TaskComments from './TaskComments';
+import VerifyResult from './VerifyResult';
 import { PRIORITIES, COMPLEXITIES, PRIORITY_COLORS, PM_STATUS, HUMAN_STATUS, LOG_ACTION } from '../../constants/tasks';
 import { COLUMN } from '../../constants/columns';
 import { getChecklistProgress } from '../../utils/checklist';
 import { effectLabel } from '../../constants/effects';
+
+const wasApproved = logs => logs.some(l => l.action === LOG_ACTION.PR_APPROVED);
+const isPrSettled = (task, logs) => (task.metadata?.pr ? task.metadata.pr.status !== 'open' : wasApproved(logs));
 
 export default function TaskDetail() {
   const { selectedTask, setSelectedTask, setShowNewTask, columns, agents, moveTask, deleteTask, updateTask, archiveTask, bypassPm, toggleChecklistItem, setEditingAgent, currentProjectId, projects } = useStore();
@@ -52,6 +56,7 @@ export default function TaskDetail() {
   const [confirmArchive, setConfirmArchive] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [approvingPr, setApprovingPr] = useState(false);
+  const [prError, setPrError] = useState('');
   const [checkingPr, setCheckingPr] = useState(false);
   const [syncingGithub, setSyncingGithub] = useState(false);
   const [githubSyncedAt, setGithubSyncedAt] = useState(null);
@@ -69,6 +74,7 @@ export default function TaskDetail() {
     // load arrives — this guarantees checkingPr=true is set before first render
     setTask(null);
     setCheckingPr(false);
+    setPrError('');
     setAgentThinking(false);
     setConfirmBypass(false);
     setConfirmArchive(false);
@@ -82,7 +88,7 @@ export default function TaskDetail() {
       const t = await tasksApi.get(selectedTask.id);
       if (cancelled) return;
 
-      const alreadyApproved = (t.logs || []).some(l => l.action === LOG_ACTION.PR_APPROVED);
+      const alreadyApproved = isPrSettled(t, t.logs || []);
       const needsPrCheck = t.column_id === COLUMN.HUMAN_ACTION && !!t.pr_url && !alreadyApproved;
 
       // Set task + checkingPr together so PR panel always first renders with spinner
@@ -210,6 +216,8 @@ export default function TaskDetail() {
 
   const tags = Array.isArray(task.tags) ? task.tags : [];
   const isLocked = task.is_locked;
+  const showPrPanel = !!task.pr_url && task.column_id === COLUMN.HUMAN_ACTION && !isPrSettled(task, logs);
+  const prWasMerged = task.metadata?.pr ? task.metadata.pr.status === 'merged' : wasApproved(logs);
   const checklist = Array.isArray(task.pm_checklist) ? task.pm_checklist : [];
   const isPmPlanning = !!task.pm_approval_status;
   const hasPendingQuestion = !!task.pm_pending_question;
@@ -405,10 +413,13 @@ export default function TaskDetail() {
 
   async function handleApprovePr() {
     setApprovingPr(true);
+    setPrError('');
     try {
       const updated = await tasksApi.approvePr(task.id);
       setTask(updated);
       useStore.getState().upsertTasks([updated]);
+    } catch (err) {
+      setPrError(err.response?.data?.error || 'Could not check the pull request');
     } finally {
       setApprovingPr(false);
     }
@@ -616,7 +627,7 @@ export default function TaskDetail() {
             )}
 
             {/* PR Review panel — only when PR hasn't been approved yet */}
-            {task.pr_url && task.column_id === COLUMN.HUMAN_ACTION && !logs.some(l => l.action === LOG_ACTION.PR_APPROVED) && (
+            {showPrPanel && (
               <div className="rounded-xl border border-blue-500/25 bg-blue-500/5 overflow-hidden">
                 <div className="flex items-center gap-2 px-4 py-2.5 border-b border-blue-500/15">
                   <div className={`w-1.5 h-1.5 rounded-full ${checkingPr ? 'bg-blue-400/50 animate-pulse' : 'bg-blue-400'}`} />
@@ -641,14 +652,15 @@ export default function TaskDetail() {
                     </div>
                   ) : (
                     <>
-                      <p className="text-sm text-gray-500">Review the PR, then click below to move this task to Verifying.</p>
+                      <p className="text-sm text-gray-500">Review and merge the PR. The task then goes to Verifying by itself, within a minute. Click below to check at once.</p>
                       <button
                         onClick={handleApprovePr}
                         disabled={approvingPr}
                         className="w-full py-2 text-sm font-medium bg-blue-600/20 text-blue-300 rounded-lg hover:bg-blue-600/30 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
                       >
-                        {approvingPr ? 'Moving…' : 'PR Reviewed — Send to Verifying'}
+                        {approvingPr ? 'Checking…' : 'The PR is merged'}
                       </button>
+                      {prError && <p className="text-sm text-red-400">{prError}</p>}
                     </>
                   )}
                 </div>
@@ -656,7 +668,7 @@ export default function TaskDetail() {
             )}
 
             {/* Merged PR notice — shown when PR was already approved and task is back in Human Action */}
-            {task.pr_url && task.column_id === COLUMN.HUMAN_ACTION && logs.some(l => l.action === LOG_ACTION.PR_APPROVED) && (
+            {task.pr_url && task.column_id === COLUMN.HUMAN_ACTION && prWasMerged && (
               <div className="flex items-center gap-2.5 px-3 py-2 rounded-lg bg-gray-500/5 border border-gray-500/15">
                 <svg className="w-3.5 h-3.5 text-gray-500 shrink-0" fill="currentColor" viewBox="0 0 16 16">
                   <path d="M5 3.25a.75.75 0 11-1.5 0 .75.75 0 011.5 0zm0 2.122a2.25 2.25 0 10-1.5 0v.878A2.25 2.25 0 005.75 8.5h1.5v2.128a2.251 2.251 0 101.5 0V8.5h1.5a2.25 2.25 0 002.25-2.25v-.878a2.25 2.25 0 10-1.5 0v.878a.75.75 0 01-.75.75h-4.5A.75.75 0 015 6.25v-.878zm3.75 7.378a.75.75 0 11-1.5 0 .75.75 0 011.5 0zm3-8.75a.75.75 0 11-1.5 0 .75.75 0 011.5 0z"/>
@@ -694,8 +706,10 @@ export default function TaskDetail() {
               );
             })()}
 
+            <VerifyResult task={task} />
+
             {/* Human action notice (non-PR blocks) */}
-            {task.requires_human_action === 1 && !task.pr_url && (
+            {task.requires_human_action === 1 && (!showPrPanel || task.human_action_reason !== 'PR ready for review') && (
               <div className="bg-amber-500/10 border border-amber-500/20 rounded-lg p-3">
                 <p className="text-sm font-medium text-amber-400 mb-1">Human Action Required</p>
                 <p className="text-sm text-amber-300/70">{task.human_action_reason}</p>
@@ -1233,7 +1247,7 @@ export default function TaskDetail() {
                     <div>
                       <p className="text-sm font-medium text-gray-300">Auto-complete</p>
                       <p className="text-xs text-gray-600 mt-0.5">
-                        {task.auto_complete ? 'PR will be merged automatically → Verifying' : 'PR sent to Human Action for your review'}
+                        {task.auto_complete ? 'PR is merged when its checks pass → Verifying' : 'PR sent to Human Action for your review'}
                       </p>
                     </div>
                     <div className={`w-8 h-4.5 rounded-full transition-colors relative shrink-0 ml-3 ${task.auto_complete ? 'bg-accent' : 'bg-surface-4'}`}
@@ -1430,8 +1444,8 @@ export default function TaskDetail() {
                       case LOG_ACTION.UPDATED:                return 'Task updated';
                       case LOG_ACTION.DEVELOPER_ASSIGNED:     return 'Developer assigned';
                       case LOG_ACTION.BRANCH_CREATED:         return log.message || 'Branch created';
-                      case 'pr_created':                      return 'PR created — awaiting review';
-                      case LOG_ACTION.PR_APPROVED:            return 'PR approved, moved to Verifying';
+                      case 'pr_created':                      return log.message || 'The code is finished';
+                      case LOG_ACTION.PR_APPROVED:            return 'The PR is merged';
                       case LOG_ACTION.HUMAN_ACTION_REQUESTED: return 'Human action required';
                       case LOG_ACTION.GITHUB_COMMENT:         return log.message || 'GitHub: new comment on the PR';
                       case LOG_ACTION.GITHUB_CI:              return log.message || 'GitHub CI result';

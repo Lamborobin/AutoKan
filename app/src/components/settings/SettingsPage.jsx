@@ -5,6 +5,7 @@ import {
   Github, FolderOpen, Loader2, AlertTriangle, Users, LayoutGrid, UserCheck, Settings2,
   BookOpen, Info, Mail, UserPlus, FlaskConical, Link2 as LinkIcon, Wrench, Undo2, Redo2, Clock,
 } from 'lucide-react';
+import FlowSettingsPanel from './FlowSettingsPanel';
 import AiContextPanel from './AiContextPanel';
 import BenchmarkPanel from './BenchmarkPanel';
 import InfoModal from './InfoModal';
@@ -674,6 +675,7 @@ export default function SettingsPage() {
           <div className="px-2 pb-1 shrink-0">
             <div className="space-y-0.5">
               {navBtn('connections', 'Connections', GitBranch, connectionDot)}
+              {navBtn('flow', 'Approvals', UserCheck)}
             </div>
           </div>
         )}
@@ -910,6 +912,21 @@ export default function SettingsPage() {
                 updateProject={updateProject}
                 refreshKey={connRefreshKey}
               />
+            </div>
+          </div>
+        )}
+
+        {section === 'flow' && currentProject && (
+          <div className="flex-1 overflow-y-auto px-8 py-8">
+            <div className="max-w-lg">
+              <div className="flex items-center gap-2.5 mb-1">
+                <UserCheck size={15} className="text-gray-400" />
+                <h2 className="text-base font-semibold text-gray-200">Approvals</h2>
+              </div>
+              <p className="text-sm text-gray-500 mb-6">
+                Work runs by itself once it is started: one makes it, another verifies it, and then it is done. Choose here if a person should take part.
+              </p>
+              <FlowSettingsPanel project={currentProject} updateProject={updateProject} />
             </div>
           </div>
         )}

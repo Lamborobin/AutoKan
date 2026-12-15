@@ -4,7 +4,7 @@ const minutes = ms => {
 };
 
 function describeRun(run) {
-  if (run.timedOut) return `${run.label} were stopped after ${minutes(run.limitMs)}, so they have no result.`;
+  if (run.timedOut) return `${run.label} ${run.kind === 'build' ? 'was' : 'were'} stopped after ${minutes(run.limitMs)}, so there is no result.`;
   if (run.missing) return `${run.label} could not run: ${run.missing} is not installed on this machine.`;
   if (run.setupFailed) return `${run.label} could not run: the project's packages could not be installed.`;
   return `${run.label}: ${run.success ? 'passed' : 'failed'}.`;
@@ -28,4 +28,4 @@ function testOutcome(allRuns, { total, passed, notRun } = {}) {
   return { verdict, text: lines.join(' ') };
 }
 
-module.exports = { testOutcome };
+module.exports = { testOutcome, describeRun, ran };
