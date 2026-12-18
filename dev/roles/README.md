@@ -1,9 +1,7 @@
 # Roles
 
 A reference for each role: what it is for, its steps, and where the task goes.
-Each rule gets a test when its code is fixed. If the code does something else, it
-is a bug, unless the user has asked for the change, in which case the spec is
-updated first.
+Each rule gets a test when its code is fixed.
 
 In each role's spec, ✓ means the code does it and ? means it does not yet.
 

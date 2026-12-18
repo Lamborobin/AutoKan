@@ -4,7 +4,7 @@ Constraints for anyone (human or AI dev-assistant) changing AutoKan's own code. 
 
 **Code & architecture**
 1. Read the full file before editing — never edit by filename alone.
-2. Check for existing utilities (`store/`, `api/`, shared components) before writing a new helper.
+2. Check for existing utilities (`utils/`, `store/`, `api/`, shared components) before writing a new helper.
 3. Match the local pattern: naming, error handling and how data is fetched.
 4. Prefer the smallest change: add to an existing file → new file → new folder.
 5. If a file is already >600 lines and your change adds 50+ lines, extract first, then add.

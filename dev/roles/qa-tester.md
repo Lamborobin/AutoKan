@@ -3,7 +3,7 @@
 Not built yet. Everything here is a proposal.
 
 ## Purpose
-Uses the running app in a browser the way a person would, and checks that the task works. It never sees the code.
+Uses the running app in a browser the way a person would, and checks that the task works and looks right. It never sees the code; the code is the Code Verifier's.
 
 ## Environments
 A person sets them up per board under Connections and confirms that each one is a test environment.
@@ -27,16 +27,16 @@ An environment can also have a link to its pipeline's page. The agent opens it t
 
 ## Flow
 1. A human presses Start on a task in Verifying and picks the environment. Start shows its address.
-2. The agent reads the acceptance criteria and decides whether they can be checked by using the app.
+2. The agent reads the requirements: the acceptance criteria and the rules in the board context that the change touches. It decides which of them can be checked by using the app.
 3. The server opens the environment in a browser of its own. If no person is needed for the login, the agent starts at once.
 4. If a person is needed, the task goes to Human Action with "Waiting for you to log in" and a browser window opens. No AI is involved. When the person has logged in and the site is back on the environment's address, the task goes back to Verifying and the agent continues by itself. After 10 minutes without a login the run ends and the task stays in Human Action.
-5. The agent surfs, clicks, types and saves its way through the criteria, one at a time.
+5. The agent surfs, clicks, types and saves its way through the requirements, one at a time, and checks both that each one works and that it looks right.
 6. The agent gives the verdict, and the server closes the browser.
 
 ## Outcomes
 | Outcome | Task goes to |
 |---|---|
-| Every criterion works | Done, or the next verifier |
+| Every requirement works and looks right | Done, or the next verifier |
 | Something does not work | Back to In Progress with the steps to see it and a screenshot, to the agent that did the work. When a person did it, it goes back to that person. The third time, or when nobody can get it back → Human Action |
 | The environment is set up wrong, such as a missing configuration key | The board's Cloud Configurator, with the error and a screenshot. When it is fixed the task comes back and is tested again. Without a Cloud Configurator → Human Action |
 | Cannot be checked by using the app | Human Action, saying what is missing |
@@ -44,6 +44,7 @@ An environment can also have a link to its pipeline's page. The agent opens it t
 
 ## Rules
 - Needs an environment; without one the task goes to Human Action.
+- Judges what it sees in the app, never the code.
 - Logins use test accounts only. The AI never gets the password, and no picture of the page until the login is done.
 - When a person logs in, AutoKan never handles the password. With a test account the server uses it only to log in, and AutoKan stores only the link to the vault.
 - The login is used for that run only and is not saved.

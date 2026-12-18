@@ -69,7 +69,7 @@ export default function TaskCard({ task }) {
         <div className="flex items-center justify-between gap-2 mb-2.5 pl-2 pr-1 py-1 bg-surface-3 border border-border rounded-md">
           <span className="flex items-center gap-1.5 text-xs font-medium text-gray-300">
             <Loader2 size={12} className="animate-spin shrink-0" />
-            Agent working
+            {task.running_step || 'Agent working'}
           </span>
           <StopRunButton taskId={task.id} />
         </div>
@@ -131,7 +131,7 @@ export default function TaskCard({ task }) {
       )}
 
       {/* Progress */}
-      {task.progress > 0 && (
+      {task.is_running && task.progress > 0 && (
         <div className="mb-3">
           <div className="flex justify-between items-center mb-1">
             <span className="text-xs text-gray-400">Progress</span>

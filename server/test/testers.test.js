@@ -6,7 +6,7 @@ const { execSync, spawnSync } = require('child_process');
 const { PROJECT_DIR, start, use, git, siblings, newProject, newRepo, writeFiles } = require('./helpers');
 
 const run = (command, extra = {}) => use('run_tests', { label: 'Unit tests', command, ...extra });
-const judged = (extra = {}) => [use('task_complete', { criteria: [{ criterion: 'It works', status: 'met' }], has_tests: true, summary: 'MODEL TEXT.', ...extra })];
+const judged = (extra = {}) => [use('task_complete', { criteria: [{ criterion: 'It works', status: 'met', proven_by: 'THE TEST' }], has_tests: true, summary: 'MODEL TEXT.', ...extra })];
 const answer = (passed, extra = {}) => [use('task_complete', { passed, summary: 'MODEL TEXT.', ...extra })];
 const outcome = logs => logs.filter(l => ['tests_passed', 'tests_failed', 'human_action_requested'].includes(l.action));
 const PASS = { 'needs.js': "require('./package-x.js')", 'install.js': "require('fs').writeFileSync('package-x.js', '')", 'green.js': "console.log('fine')", 'red.js': "console.log('broken');process.exit(1)", 'slow.js': 'setInterval(() => {}, 1000)' };

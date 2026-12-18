@@ -142,6 +142,8 @@ function clipToolResult(text, max = TOOL_RESULT_MAX_CHARS) {
   return `${text.slice(0, max)}\n…[output cut: ${text.length - max} more characters not shown]`;
 }
 
+const _warnedMissing = new Set();
+
 function readFile(filePath, subscriptionId, projectId) {
   if (!filePath) return '';
   try {
@@ -319,12 +321,12 @@ const HISTORY_MAX_ENTRIES = 20;
 
 const HISTORY_ENTRY_MAX_CHARS = 2000;
 
-function taskHistory(db, taskId) {
+function taskHistory(db, taskId, { withRejections = true } = {}) {
   const entries = db.prepare(`
     SELECT 'Person' AS who, content AS text, created_at, 1 AS position FROM task_comments WHERE task_id = ?
     UNION ALL
     SELECT CASE action WHEN 'human_rejected' THEN 'Person' ELSE 'Agent' END, message, created_at, 0 FROM task_logs
-    WHERE task_id = ? AND action IN ('human_action_requested', 'tests_failed', 'human_rejected')
+    WHERE task_id = ? AND action IN ('human_action_requested', 'tests_failed'${withRejections ? ", 'human_rejected'" : ''})
     ORDER BY created_at DESC, position DESC LIMIT ${HISTORY_MAX_ENTRIES}
   `).all(taskId, taskId).reverse();
   if (!entries.length) return '';

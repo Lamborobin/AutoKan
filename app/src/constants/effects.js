@@ -3,8 +3,8 @@
 // labels, so an id with no entry here still renders as its raw id rather than
 // vanishing when a new action is registered.
 export const EFFECT_LABELS = {
-  notify_human_action: 'Notify the board when a human is needed',
-  notify_all: 'Send an in-app notification to all users',
+  notify_human_action: 'Tell the board members when a person is needed',
+  notify_all: "Notify all users, if the instructions ask for it",
   git_push: "Push the task's own branch",
   git_push_shared: 'Push straight to shared branches such as main, without review',
   pr_create: 'Open a pull request',

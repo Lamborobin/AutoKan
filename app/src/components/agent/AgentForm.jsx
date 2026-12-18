@@ -111,6 +111,7 @@ export function ModelField({ value, onChange }) {
 
 export function ThinkingField({ value, onChange, model }) {
   const models = useStore(s => s.models);
+  const alwaysThinks = value === 'disabled' && models.find(m => m.value === model)?.alwaysThinks;
   const noAdaptive = value === 'adaptive' && models.find(m => m.value === model)?.adaptiveThinking === false;
 
   return (
@@ -123,6 +124,9 @@ export function ThinkingField({ value, onChange, model }) {
       >
         {THINKING_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
       </select>
+      {alwaysThinks && (
+        <p className="mt-1 text-xs text-gray-600">This model always thinks. Off makes it think as little as possible.</p>
+      )}
       {noAdaptive && (
         <p className="mt-1 text-xs text-gray-600">This model can't think adaptively — it runs without thinking.</p>
       )}

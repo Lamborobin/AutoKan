@@ -22,4 +22,4 @@ Women 25–45 who are fashion-conscious and value quality over quantity. They of
 
 - Ship small and improve; don't over-build.
 - Be concise and direct, with business impact first. Point out trade-offs.
-- Done means that it works on mobile and desktop, checkout and stock still work, and nothing looks off-brand or has placeholder content.
+- Done means that it works on mobile and desktop, and checkout and stock still work.

@@ -171,7 +171,7 @@ function remoteRepo(files = FILES) {
 const commitAndPush = (id, file = 'new.txt', branch = `feature/${id}`) => [bash(`echo new> ${file} && git add -A && git commit -q -m work && git push -q origin ${branch}`)];
 const done = [use('task_complete', { summary: 'Done.', build_command: 'node build.js', test_command: 'node test.js', tests: ['test.js'] })];
 const checks = [use('run_build', { command: 'node build.js' }), use('run_tests', { label: 'All tests', command: 'node test.js' })];
-const judged = (status = 'met', extra = {}) => [use('task_complete', { criteria: [{ criterion: 'It adds', status, note: status === 'met' ? undefined : 'WHY' }], has_tests: true, summary: 'SUMMARY.', ...extra })];
+const judged = (status = 'met', extra = {}) => [use('task_complete', { criteria: [{ criterion: 'It adds', status, proven_by: status === 'met' ? 'test.js' : undefined, note: status === 'met' ? undefined : 'WHY' }], has_tests: true, summary: 'SUMMARY.', ...extra })];
 const everything = live('git_push', 'pr_create', 'pr_merge', 'notify_human_action');
 const { checkOpenPrs } = require('../src/services/pullRequests');
 function mergeBranch(branch) {
@@ -289,18 +289,20 @@ function mergedChange(files, before = FILES) {
   return { fields: { metadata: JSON.stringify({ merged: { branch: 'master', commit: git('rev-parse HEAD') }, task_base }) } };
 }
 
-test('a test the task broke goes back, and one that failed before goes to a person', async () => {
+test('a test the task broke goes back, and one that failed before does not stop the task', async () => {
   const broke = await app.run('flow_broke', 'perm_code_verifier', [checks, judged()], mergedChange({ 'add.js': 'module.exports = 2;' }));
   assert.strictEqual(outcomeOf(broke), 'tests_failed');
-  assert.match(broke.task.human_action_reason, /nobody who worked on the task.*All tests must pass/);
+  assert.match(broke.task.human_action_reason, /nobody who worked on the task.*All tests: failed\. All requirements are met\.$/);
+  assert.match(broke.logs.find(l => l.action === 'tests_failed').message, /All tests must pass/);
   const old = await app.run('flow_old', 'perm_code_verifier', [checks, judged()], mergedChange({ 'b.txt': 'x' }, { ...FILES, 'add.js': 'module.exports = 2;' }));
-  assert.strictEqual(outcomeOf(old), 'human_action_requested');
-  assert.match(old.task.human_action_reason, /failed before the task too\. The task itself looks right/);
+  assert.strictEqual(old.task.column_id, 'col_done', old.task.human_action_reason);
+  assert.match(old.results(1)[1].before_the_task, /same failures were there before/);
+  assert.match(old.logs.find(l => l.action === 'tests_passed').message, /All tests: failed\..*failing before the task too/);
+  assert.deepStrictEqual(siblings().filter(name => name.endsWith('-before')), []);
 });
 
 for (const [name, criteria, action, text] of [
-  ['not proven', judged('not_proven'), 'tests_failed', /It adds \(WHY\)/],
-  ['only in the app', judged('needs_running_app'), 'human_action_requested', /only be checked in the running app: It adds/],
+  ['not proven', judged('not_proven'), 'tests_failed', /0 of 1 requirements are met, 1 has no test that proves it\.$/],
   ['wrong requirement', judged('met', { requirement_problem: 'TWO RULES' }), 'human_action_requested', /does not agree with the project: TWO RULES/],
 ]) {
   test(`Code Verifier: ${name}`, async () => {
@@ -310,11 +312,118 @@ for (const [name, criteria, action, text] of [
   });
 }
 
+const APP_FILES = { 'package.json': '{"scripts":{"build":"node build.js","test":"node test.js"}}', 'build.js': '', 'add.js': 'module.exports = 2;', 'test.js': FILES['test.js'] };
+const npmChecks = [use('run_build', { command: 'npm run build' }), use('run_tests', { label: 'All tests', command: 'npm test' })];
+for (const [name, earlier] of [
+  ['the first code in a new project', { 'README.md': 'x' }],
+  ['the first tests in a project', { 'package.json': '{"scripts":{"build":"node build.js"}}', 'build.js': '' }],
+]) {
+  test(`${name} that fails goes back, because nothing was broken before`, async () => {
+    const run = await app.run(`flow_${name.replace(/ /g, '_')}`, 'perm_code_verifier', [npmChecks, judged()], mergedChange(APP_FILES, earlier));
+    assert.strictEqual(outcomeOf(run), 'tests_failed', run.task.human_action_reason);
+  });
+}
+
+test('in a folder without git, a failure in a new project goes back and in an old one to a person', async () => {
+  const build = [use('write_file', { path: 'add.js', content: 'module.exports = 2;' }), use('write_file', { path: 'test.js', content: FILES['test.js'] })];
+  const finishCode = [use('task_complete', { summary: 'Done.' })];
+  const failing = [use('run_tests', { label: 'All tests', command: 'node test.js' })];
+  newProject({ 'README.md': 'x' });
+  const fresh = await app.run('flow_fresh', 'perm_coding', [build, finishCode, failing, judged(), ask], { outcomes: 3, fields: LIVE });
+  assert.strictEqual(fresh.calls.length, 5);
+  assert.ok(fresh.logs.some(l => l.action === 'tests_failed'));
+  newProject(FILES);
+  const broke = await app.run('flow_oldfolder', 'perm_coding', [build, finishCode, failing, judged(), ask], { outcomes: 3, fields: LIVE });
+  assert.ok(broke.logs.some(l => l.action === 'tests_failed'));
+});
+
+const OLD_FAULT = {
+  'node_modules/lib/index.js': 'module.exports = 2;',
+  'add.js': "module.exports = require('lib');",
+  'test.js': "const bad = [require('./add') !== 1 && 'not ok 1 - add', require('fs').existsSync('b.txt') && require('fs').readFileSync('b.txt', 'utf8') === 'bad' && 'not ok 2 - b'].filter(Boolean); console.log(bad.join('\\n')); process.exit(bad.length)",
+};
+const changeB = content => [[use('write_file', { path: 'b.txt', content })], [use('task_complete', { summary: 'Done.' })]];
+const onlyTests = [use('run_tests', { label: 'All tests', command: 'node test.js' })];
+
+test('without git, an old fault does not stop the task and the project is left as it was', async () => {
+  newProject(OLD_FAULT);
+  const { task, results, logs } = await app.run('flow_oldfault', 'perm_coding', [...changeB('good'), onlyTests, judged()], { outcomes: 2, fields: LIVE });
+  assert.strictEqual(task.column_id, 'col_done', task.human_action_reason);
+  assert.match(results(3)[0].before_the_task, /same failures were there before/);
+  assert.ok(logs.some(l => /failed in the same way before/.test(l.message)));
+  assert.ok(fs.existsSync(path.join(PROJECT_DIR, 'node_modules/lib/index.js')));
+  assert.deepStrictEqual(siblings(), []);
+});
+
+for (const [answer, action] of [['caused_by_task', 'tests_failed'], ['not_caused_by_task', 'tests_passed'], [undefined, 'human_action_requested']]) {
+  test(`a new failure next to an old one: ${answer || 'no answer'}`, async () => {
+    newProject(OLD_FAULT);
+    const run = await app.run(`flow_mixed_${answer}`, 'perm_coding', [...changeB('bad'), onlyTests, judged('met', { new_failures: answer }), ask], { outcomes: 2, fields: LIVE });
+    assert.deepStrictEqual(run.results(3)[0].new_lines, ['not ok - b']);
+    assert.ok(run.logs.some(l => l.action === action), run.task.human_action_reason);
+  });
+}
+
+test('without git, the verifier sees what changed and the Coder hears which files it touched', async () => {
+  newProject(OLD_FAULT);
+  const { calls } = await app.run('flow_changed', 'perm_coding', [...changeB('good'), onlyTests, judged('not_proven'), ask], { outcomes: 3, fields: LIVE });
+  const told = calls[2].messages[0].content;
+  assert.ok(told.includes('### b.txt (new)') && told.includes('+good'), told);
+  assert.ok(!told.includes('### add.js'));
+  assert.ok(calls[4].messages[0].content.includes('Files changed for this task so far: b.txt'));
+});
+
+test('a task that was coded before a copy could be saved still goes to a person', async () => {
+  newProject(OLD_FAULT);
+  const { task } = await app.run('flow_nocopy', 'perm_code_verifier', [onlyTests, judged()], { fields: LIVE });
+  assert.match(task.human_action_reason, /could not be checked whether the task caused it/);
+});
+
+test('a running task shows what the agent does, and nothing is left when it ends', async () => {
+  newProject(FILES);
+  const id = 'flow_steps';
+  const steps = new Set();
+  const look = setInterval(async () => { const { body } = await call('GET', `/tasks/${id}`); if (body?.running_step) steps.add(body.running_step); }, 20);
+  await app.run(id, 'perm_coding', [[bash('node -e "setTimeout(()=>{},400)"')], ask], { fields: LIVE });
+  clearInterval(look);
+  assert.ok(steps.has('Working on the code'), [...steps].join());
+  const { body } = await call('GET', `/tasks/${id}`);
+  assert.deepStrictEqual([body.is_running, body.running_step], [false, null]);
+});
+
+test('a requirement is only met when a test that proves it is named', async () => {
+  const unnamed = [use('task_complete', { criteria: [{ criterion: 'It adds', status: 'met' }], has_tests: true, summary: 'x' })];
+  const named = await app.run('flow_named', 'perm_code_verifier', [checks, unnamed, judged()], mergedChange({ 'b.txt': 'x' }));
+  assert.match(named.results(2)[0].error, /Name the test in proven_by.*It adds/);
+  assert.strictEqual(named.task.column_id, 'col_done', named.task.human_action_reason);
+  assert.strictEqual(metaOf('flow_named').verify_checks[0].proven_by, 'test.js');
+  const never = await app.run('flow_unnamed', 'perm_code_verifier', [checks, unnamed, unnamed], mergedChange({ 'b.txt': 'x' }));
+  assert.strictEqual(outcomeOf(never), 'tests_failed');
+  assert.strictEqual(metaOf('flow_unnamed').verify_checks[0].status, 'not_proven');
+});
+
+test('a requirement about something the project lacks does not stop the task', async () => {
+  const criteria = [{ criterion: 'It adds', status: 'met', proven_by: 'test.js' }, { criterion: 'SIZES ADD UP', status: 'not_applicable', note: 'NO SIZES' }];
+  const some = await app.run('flow_outside', 'perm_code_verifier', [checks, judged('met', { criteria })], mergedChange({ 'b.txt': 'x' }));
+  assert.strictEqual(some.task.column_id, 'col_done', some.task.human_action_reason);
+  assert.match(some.logs.find(l => l.action === 'tests_passed').message, /Does not apply: SIZES ADD UP \(NO SIZES\)/);
+  const all = await app.run('flow_outside_all', 'perm_code_verifier', [checks, judged('not_applicable')], mergedChange({ 'b.txt': 'x' }));
+  assert.match(all.task.human_action_reason, /None of the requirements apply/);
+});
+
 test('a project without tests is still checked, and the agent must say what it checked', async () => {
   const empty = [use('task_complete', { criteria: [], has_tests: false, summary: 'x' })];
   const run = await app.run('flow_notests', 'perm_code_verifier', [empty, judged('not_proven', { has_tests: false })], mergedChange({ 'b.txt': 'x' }));
   assert.strictEqual(run.task.column_id, 'col_done', run.task.human_action_reason);
   assert.match(run.logs.find(l => l.action === 'tests_passed').message, /This project has no tests/);
+});
+
+test('moving a task out of Human Action clears the message', async () => {
+  const id = 'flow_moved';
+  await app.run(id, 'perm_code_verifier', [ask], mergedChange({ 'b.txt': 'x' }));
+  assert.strictEqual(taskOf(id).requires_human_action, 1);
+  const { body } = await call('POST', `/tasks/${id}/move`, { column_id: 'col_done' });
+  assert.deepStrictEqual([body.column_id, body.requires_human_action, body.human_action_reason], ['col_done', 0, null]);
 });
 
 test('a person can run the last check again', async () => {

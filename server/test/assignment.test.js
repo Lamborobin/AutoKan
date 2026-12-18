@@ -3,7 +3,7 @@ const assert = require('node:assert');
 const express = require('express');
 const fs = require('fs');
 const path = require('path');
-const { CLIENT_PATH, PROJECT_DIR, start, use, siblings, newRepo } = require('./helpers');
+const { CLIENT_PATH, PROJECT_DIR, start, use, git, siblings, newProject, newRepo } = require('./helpers');
 
 const BOARD = 'prj_a1b2c3d4';
 let app;
@@ -236,4 +236,26 @@ test('a rejected document goes back to the agent who wrote it, not another with 
   await move(id, 'col_verifying');
   const { task } = await app.run(id, 'perm_verifying', [rejected, [use('request_human', { reason: 'Stop here' })]], { outcomes: 2 });
   assert.strictEqual(task.assigned_agent_id, 'agent_second_writer');
+});
+
+test('Start says what the folder can do with code, and saves the choice', async () => {
+  const coder = agentWith('perm_coding').id;
+  const optionsFor = async agent => (await call('GET', `/tasks/${(await newTask({ assigned_agent_id: agent })).id}/start-options`)).body;
+  newProject();
+  assert.strictEqual((await optionsFor(coder)).git, 'none');
+  newRepo({ 'a.txt': 'x' });
+  assert.strictEqual((await optionsFor(coder)).git, 'local');
+  git('remote add origin https://example.com/x.git');
+  const options = await optionsFor(coder);
+  assert.deepStrictEqual([options.git, options.selected.includes('git_push_shared'), options.selected.includes('pr_merge')], ['remote', false, false]);
+  assert.strictEqual((await optionsFor(agentWith('perm_code_verifier').id)).git, null);
+
+  const id = 'task_choice';
+  await app.run(id, 'perm_coding', ['hang'], { outcomes: 0 }).catch(() => {});
+  await call('POST', `/tasks/${id}/stop`);
+  await call('POST', `/tasks/${id}/start`, { allowed_effects: ['git_push', 'pr_create', 'pr_merge'], auto_complete: true });
+  const saved = app.db.prepare('SELECT auto_complete, allowed_effects FROM tasks WHERE id = ?').get(id);
+  assert.deepStrictEqual([saved.auto_complete, saved.allowed_effects], [1, '["git_push","pr_create","pr_merge"]']);
+  await until(() => isRunning(id));
+  await call('POST', `/tasks/${id}/stop`);
 });

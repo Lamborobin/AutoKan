@@ -67,7 +67,7 @@ async function start() {
       res.writeHead(status, { 'content-type': 'application/json', 'retry-after-ms': '20' });
       res.end(JSON.stringify(step.status
         ? { type: 'error', error: { type: 'mock', message: step.message || 'mock' } }
-        : { id: 'm', type: 'message', role: 'assistant', model: 'claude-sonnet-5', content: step.content || step, stop_reason: step.stop_reason || 'tool_use', usage: { input_tokens: 10, output_tokens: 5 } }));
+        : { id: 'm', type: 'message', role: 'assistant', model: 'claude-sonnet-5-5', content: step.content || step, stop_reason: step.stop_reason || 'tool_use', usage: { input_tokens: 10, output_tokens: 5 } }));
     });
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -121,6 +121,7 @@ async function start() {
     server.close();
     db.close();
     removeFolders();
+    fs.rmSync(path.join(ROOT, 'data', 'versions', path.basename(DB_PATH, '.db')), { recursive: true, force: true });
     for (const end of ['', '-wal', '-shm']) fs.rmSync(DB_PATH + end, { force: true });
   }
 

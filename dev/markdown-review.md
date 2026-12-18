@@ -4,7 +4,7 @@ Review the files the user names, or the markdown changed on the branch if they n
 
 Review the two groups separately, dev files first:
 
-- **Dev files** — the repo's entry file, the dev-assistant manual and `dev/`. For building AutoKan, read when needed. They may explain code and why it was built that way.
+- **Dev files** — the repo's entry file, the README, the dev-assistant manual and `dev/`. For building AutoKan, read when needed. They may explain code and why it was built that way.
 - **App files** — the app-agent entry file, `docs/`, `instructions/`, runner prompts, tool texts and seeded texts. For the agents inside the app, sent on every run. Only what that agent needs for its task, nothing about developing AutoKan.
 
 Check each part:

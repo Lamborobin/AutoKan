@@ -13,12 +13,13 @@ const { stopProcessTree } = require('./projectCommands');
 const { API_TIMEOUT_MS, usageStore, newUsageMeter, createMessage, withHardTimeout, stopReason, actionsNamedIn, throwIfStopped, onStop } = require('./aiClient');
 const { detectRepo, worktreePathFor, taskBranch, currentBranch, readBranches, createWorktree, keepOnTaskBranch, isOnRemote, renameBranch, pushTargets, removeWorktree, checkoutForTesting, removeTestCheckout, saveNewTests } = require('./gitWorkspace');
 const { findRunner, getAgentCapability } = require('./runnerRegistry');
-const { isRunning, broadcastTask, stopRun, trackRun, endRun } = require('./runs');
+const { isRunning, broadcastTask, stopRun, trackRun, endRun, setStep } = require('./runs');
 const { metadataOf, patchMetadata, sendToHumanAction, sendToVerifying, sendBack, approveWork, feedbackText } = require('./taskFlow');
 const { ACTION_TOOL, DOCUMENT_MAX_CHARS, runAction, loadRunnerPrompt, modelParams, cachedSystem, clipToolResult, buildSystemPrompt, taskHistory, readFileFromDir, listFilesInDir, canReadForBoard, requireLinkedClientPath } = require('./runnerContext');
-const { COMMAND_SHELL, BASH_FORBIDDEN, checkWork, prepareTestContext, runProjectTests } = require('./projectCheck');
+const { COMMAND_SHELL, BASH_FORBIDDEN, checkWork, hasCode, prepareTestContext, runProjectTests } = require('./projectCheck');
 const { CODE_VERIFYING_TOOLS, runVerifyCode } = require('./codeVerifier');
 const { startNextVersion, finishCoding } = require('./codeDelivery');
+const { saveVersion } = require('./earlierVersion');
 
 const execAsync = util.promisify(exec);
 
@@ -90,9 +91,9 @@ const CHECKLIST_ITEM_SCHEMA = {
   properties: {
     item: {
       type: 'string',
-      description: 'A plain-language label for one decision or confirmation the client needs to make. Write from the client\'s perspective — what THEY need to decide, not what the developer will implement. Use simple language, no jargon. GOOD: "Should clicking Shoes open a product list or just a category page?" BAD: "Backend category exists or needs creation". GOOD: "Where should Shoes appear in the navigation?" BAD: "Menu placement specified (top-level or nested)". GOOD: "Should shoe products be shown right away or added later?" BAD: "Product data source confirmed". Never use meta/process labels like "Acceptance criteria defined" — instead ask the actual question that surfaces what done looks like.'
+      description: 'One decision the client can make, as a question in plain language.'
     },
-    resolved: { type: 'boolean', description: 'True if this requirement is now confirmed by the conversation' }
+    resolved: { type: 'boolean', description: 'True when the decision is made.' }
   },
   required: ['item', 'resolved']
 };
@@ -127,11 +128,11 @@ const CLARIFICATION_TOOLS = [
       properties: {
         comment: {
           type: 'string',
-          description: "A clear requirements summary written so both the client and the person doing the work can understand it. Structure it as: **What to deliver** (one plain sentence), **Key decisions** (what was agreed during planning), **Done when** (concrete acceptance criteria). Keep it concise — 3-6 bullet points max."
+          description: 'The plan, for both the client and the person doing the work: **What to deliver** in one plain sentence, then **Key decisions** as a short bullet list. The requirements go in acceptance_criteria, not here.'
         },
         acceptance_criteria: {
           type: 'string',
-          description: "Concrete, testable acceptance scenarios derived from the Done-when bullets. Write as a bullet list — each item should be independently verifiable. These will be saved as the task's acceptance criteria and used by whichever runner validates the work later."
+          description: 'The requirements, as a bullet list where each item can be checked on its own. They are what the finished work is checked against. If the task already has its own, they are kept.'
         },
         priority: {
           type: 'string',
@@ -150,33 +151,12 @@ const CLARIFICATION_TOOLS = [
         },
         client_context_draft: {
           type: 'string',
-          description: `Optional. If this conversation confirmed something genuinely worth remembering about the client as a whole — not just for this task — write a short bullet list here. The human will review and edit it before anything is saved.
+          description: `Only if the conversation confirmed something about the client that will still be true and useful in a completely different task: audience, tone, lasting preferences, business rules, contact details. The human reviews it before it is saved.
 
-THE KEY TEST before including a bullet: "Would this fact still be useful to know on a completely different future task?" If yes, include it. If it only makes sense in the context of what was just built, leave it out.
-
-WHAT TO INCLUDE — things that describe the client in general:
-- Contact details: email addresses used for specific purposes ("info@company.com is used for customer enquiries")
-- Lasting preferences: how they always want things to feel or work across the site ("client prefers clean, minimal design — avoid clutter")
-- Audience facts: who their customers are, their technical level, their expectations
-- Business rules that apply broadly ("no database storage of customer data — email notification only")
-- Tone and voice guidelines ("all copy should be friendly but professional")
-- Background context: legacy systems, existing tools, history that future agents should know
-
-WHAT TO LEAVE OUT — things that only describe how this specific task was built:
-- Where a button goes, which page something appears on
-- Specific wording chosen for this feature's confirmation message
-- Which method was used to solve a problem in this task
-- Anything that would need rewriting the moment a different task starts
-
-LANGUAGE RULES:
-- Bullet points only, one fact per line, starting with "• "
-- Plain everyday language. No developer or technical terms. Describe what something does, not what it is called. Bad: "honeypot spam protection". Good: "• Spam filtering on forms should be invisible to the user — no puzzles or tick-boxes". Bad: "SMTP emailService wrapper". Good: "• Customer emails go to info@company.com".
-- Write as if briefing a new person joining the project who has never spoken to the client.
-
-If nothing genuinely reusable was learned in this conversation, omit this field entirely.`
+Leave out what is about this task only, and what the product has or lacks today, because that changes. One plain fact per line, starting with "• ", written for someone new who has never spoken to the client. Leave the field out if there is nothing.`
         }
       },
-      required: ['comment', 'checklist']
+      required: ['comment', 'acceptance_criteria', 'checklist']
     }
   },
   {
@@ -216,7 +196,7 @@ If nothing genuinely reusable was learned in this conversation, omit this field 
         },
         reason: {
           type: 'string',
-          description: 'A short one-line reason recorded on the task if it is abandoned (e.g. "Out of scope — software/performance work, belongs with the digital services team").'
+          description: 'One short line recorded on the task if it is abandoned: why it is outside this board.'
         }
       },
       required: ['message', 'reason']
@@ -225,10 +205,19 @@ If nothing genuinely reusable was learned in this conversation, omit this field 
   ACTION_TOOL,
 ];
 
-// Reads an instruction file. Returns '' if missing — instruction files are ADDITIVE
-// PERSONALITY, never required for the runner to function. Missing is logged once so
-// it's visible to operators, but the agent runs fine without it.
-const _warnedMissing = new Set();
+const MAX_CHECKLIST_ITEMS = 20;
+
+const SAID_BY = {
+  pm_question: 'I asked',
+  human_answer: 'Human answered',
+  pm_reviewed: 'I sent this plan for sign-off',
+  human_rejected: 'Human did not approve the plan',
+};
+
+function checklistFrom(items) {
+  if (!Array.isArray(items)) return null;
+  return items.filter(i => i && typeof i.item === 'string' && i.item.trim()).slice(0, MAX_CHECKLIST_ITEMS);
+}
 
 async function runClarifyAndApprove(task, agent, runner) {
   const db = getDb();
@@ -239,11 +228,10 @@ async function runClarifyAndApprove(task, agent, runner) {
   // Don't re-run while waiting for human to answer
   if (task.pm_pending_question) return;
 
-  // Get conversation history (questions + answers only)
   const conversationLogs = db.prepare(`
     SELECT action, message, created_at FROM task_logs
-    WHERE task_id = ? AND action IN ('pm_question', 'human_answer')
-    ORDER BY created_at ASC
+    WHERE task_id = ? AND action IN ('pm_question', 'human_answer', 'pm_reviewed', 'human_rejected')
+    ORDER BY created_at ASC, rowid ASC
   `).all(taskId);
 
   const project = task.project_id ? db.prepare('SELECT subscription_id FROM projects WHERE id = ?').get(task.project_id) : null;
@@ -254,14 +242,12 @@ async function runClarifyAndApprove(task, agent, runner) {
   const conversationText = conversationLogs.length === 0
     ? '(No conversation yet — this is your first look at the task.)'
     : conversationLogs.map(l =>
-        l.action === 'pm_question'
-          ? `I asked: ${l.message}`
-          : `Human answered: ${l.message}`
+        `${SAID_BY[l.action]}: ${l.message.replace(/^(Approved — |Human rejection: )/, '')}`
       ).join('\n\n');
 
   const currentChecklist = task.pm_checklist ? JSON.parse(task.pm_checklist) : null;
   const allItemsResolved = currentChecklist && currentChecklist.length > 0 && currentChecklist.every(i => i.resolved);
-  const isFinalReview = allItemsResolved && task.pm_approval_status !== 'approved';
+  const isFinalReview = allItemsResolved && conversationLogs.at(-1)?.action !== 'human_rejected';
 
   const checklistBlock = currentChecklist && currentChecklist.length > 0
     ? [
@@ -270,10 +256,6 @@ async function runClarifyAndApprove(task, agent, runner) {
           const who = i.manuallyResolved ? ' (manually checked by human)' : '';
           return `- [${i.resolved ? 'x' : ' '}] ${i.item}${who}`;
         }).join('\n'),
-        '',
-        isFinalReview
-          ? `ALL items are resolved. FINAL REVIEW MODE — see instructions below.`
-          : `Re-evaluate each item based on the conversation. Mark newly resolved items. Preserve any manually-checked items unless you have a specific concern.`
       ].join('\n')
     : '';
 
@@ -282,10 +264,8 @@ async function runClarifyAndApprove(task, agent, runner) {
     : conversationLogs.length === 0
       ? 'clarify-first-contact'
       : 'clarify-followup';
-  const yourTurnBlock = loadRunnerPrompt(turnPromptName, {
-    priority: task.priority,
-    complexity: task.complexity,
-  });
+  const yourTurnBlock = loadRunnerPrompt(turnPromptName);
+  const rejectedCriteria = metadataOf(task).rejected_criteria;
 
   const userMessage = [
     `## Task to Review`,
@@ -294,10 +274,11 @@ async function runClarifyAndApprove(task, agent, runner) {
     `Description: ${task.description || '(no description provided)'}`,
     `Acceptance Criteria: ${task.acceptance_criteria || '(none)'}`,
     `Priority: ${task.priority} | Complexity: ${task.complexity}`,
-    taskHistory(db, task.id),
+    taskHistory(db, task.id, { withRejections: false }),
     ``,
     `## Planning Conversation So Far`,
     conversationText,
+    rejectedCriteria ? `\nThe requirements in the plan that was not approved:\n${rejectedCriteria}` : '',
     ``,
     checklistBlock,
     yourTurnBlock,
@@ -308,19 +289,36 @@ async function runClarifyAndApprove(task, agent, runner) {
   // technically satisfied, content missing). Nothing downstream distinguishes that
   // from a genuine answer, so an empty ask_question was silently accepted as if the
   // planner had really asked something. Give the model one chance to correct itself
-  // before falling back to an honest placeholder instead of a blank message.
+  // before the run stops and a person gets the task.
   const OUTCOME_TOOLS = ['ask_question', 'approve_task', 'suggest_split', 'suggest_abandon'];
   const REQUIRED_FIELD_BY_TOOL = { ask_question: 'question', approve_task: 'comment', suggest_split: 'message', suggest_abandon: 'message' };
-  const outcomeBlockOf = (resp) => resp.content.find(b => b.type === 'tool_use' && OUTCOME_TOOLS.includes(b.name));
+  const textOf = (resp) => resp.content.filter(b => b.type === 'text').map(b => b.text).join('\n').trim();
+  const outcomeBlockOf = (resp) => {
+    const outcomes = resp.content.filter(b => b.type === 'tool_use' && OUTCOME_TOOLS.includes(b.name));
+    return outcomes.find(b => b.name === 'ask_question') || outcomes[0];
+  };
   const isSubstantive = (resp) => {
+    if (resp.stop_reason === 'max_tokens') return false;
     const block = outcomeBlockOf(resp);
-    if (!block) return true; // no outcome tool call at all — handled by the text-fallback path below
+    if (!block) return !!textOf(resp);
     const field = REQUIRED_FIELD_BY_TOOL[block.name];
     return !!(block.input?.[field] && String(block.input[field]).trim());
   };
+  const actionsIn = (resp) => resp.content.filter(b => b.type === 'tool_use' && b.name === 'invoke_action');
+  const whatWasMissing = (resp) => {
+    if (resp.stop_reason === 'max_tokens') return 'Your last response was cut off because it was too long. Respond again, shorter.';
+    const block = outcomeBlockOf(resp);
+    if (!block) return `Your last response had no outcome. Call one of these now: ${OUTCOME_TOOLS.join(', ')}.`;
+    return `Your last response called ${block.name} but left its "${REQUIRED_FIELD_BY_TOOL[block.name]}" field empty. Respond again with real, substantive content — do not call the tool with an empty or missing value.`;
+  };
+
+  const toolResultsFor = (reply, success) => reply.content
+    .filter(b => b.type === 'tool_use')
+    .map(b => ({ type: 'tool_result', tool_use_id: b.id, content: JSON.stringify({ success: success || b.name === 'invoke_action' }) }));
 
   let response;
-  const baseMessages = [{ role: 'user', content: userMessage }];
+  const actions = [];
+  const messages = [{ role: 'user', content: userMessage }];
   for (let attempt = 1; attempt <= 2; attempt++) {
     response = await withHardTimeout((signal) => createMessage({
       ...modelParams(agent, runner),
@@ -335,33 +333,37 @@ async function runClarifyAndApprove(task, agent, runner) {
       max_tokens: 8192,
       system: cachedSystem(systemPrompt),
       tools: getToolSet(runner),
-      messages: attempt === 1 ? baseMessages : [
-        ...baseMessages,
-        { role: 'assistant', content: response.content },
-        { role: 'user', content: `Your last response called ${outcomeBlockOf(response)?.name} but left its "${REQUIRED_FIELD_BY_TOOL[outcomeBlockOf(response)?.name]}" field empty. Respond again with real, substantive content — do not call the tool with an empty or missing value.` },
-      ],
+      messages,
     }, { signal }), API_TIMEOUT_MS, 'API call');
+    if (response.stop_reason !== 'max_tokens') actions.push(...actionsIn(response));
     if (isSubstantive(response)) break;
-    console.warn(`[AgentRunner][${runner.id}][${taskId}] attempt ${attempt} returned an empty ${outcomeBlockOf(response)?.name} payload${attempt < 2 ? ' — retrying' : ' — giving up, falling back to a placeholder'}`);
+    if (attempt < 2) {
+      messages.push(
+        { role: 'assistant', content: response.content.length ? response.content : [{ type: 'text', text: '(empty)' }] },
+        { role: 'user', content: [
+          ...toolResultsFor(response, false),
+          { type: 'text', text: whatWasMissing(response) },
+        ] },
+      );
+    }
+    console.warn(`[AgentRunner][${runner.id}][${taskId}] attempt ${attempt} gave no usable answer${attempt < 2 ? ' — retrying' : ' — giving up'}`);
   }
 
-  // Both attempts came back empty — don't silently pass a blank string through as
-  // if it were a real answer. This still "settles" the task (see CAPABILITY_PROBES'
-  // settledActions) so it surfaces as a visible, reviewable oddity instead of hanging.
-  if (!isSubstantive(response)) {
-    const block = outcomeBlockOf(response);
-    const field = REQUIRED_FIELD_BY_TOOL[block.name];
-    block.input[field] = '(The AI planner returned an empty response after two attempts — this task needs manual review.)';
+  if (!isSubstantive(response)) throw new Error('the AI gave no usable answer after two attempts.');
+
+  const chosen = outcomeBlockOf(response);
+  if (!chosen) {
+    const text = textOf(response);
+    db.prepare(`UPDATE tasks SET pm_approval_status = 'questioning', pm_pending_question = ? WHERE id = ?`)
+      .run(text, taskId);
+    db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, message) VALUES (?, ?, ?, ?, ?)`)
+      .run(uuidv4(), taskId, agent.id, 'pm_question', text);
+    broadcastTask(db, taskId);
   }
-
-  // Execute whichever tool the agent chose
-  for (const block of response.content) {
-    if (block.type !== 'tool_use') continue;
-
+  for (const block of [chosen, ...actions].filter(Boolean)) {
     if (block.name === 'ask_question') {
-      const { question, checklist = [] } = block.input;
-      // Hard cap — a kept-as-one large task may grow its checklist, but never past 20.
-      const cappedChecklist = Array.isArray(checklist) ? checklist.slice(0, 20) : [];
+      const { question, checklist } = block.input;
+      const cappedChecklist = checklistFrom(checklist) || currentChecklist || [];
       db.prepare(`UPDATE tasks SET pm_approval_status = 'questioning', pm_pending_question = ?, pm_checklist = ? WHERE id = ?`)
         .run(question, JSON.stringify(cappedChecklist), taskId);
       db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, message) VALUES (?, ?, ?, ?, ?)`)
@@ -370,16 +372,18 @@ async function runClarifyAndApprove(task, agent, runner) {
       broadcastTask(db, taskId);
 
     } else if (block.name === 'approve_task') {
-      const { comment, checklist = [], acceptance_criteria = '', priority, complexity, client_context_draft } = block.input;
-      const resolvedChecklist = checklist.map(i => ({ ...i, resolved: true }));
+      const { comment, checklist, acceptance_criteria = '', priority, complexity, client_context_draft } = block.input;
+      const resolvedChecklist = (checklistFrom(checklist) || currentChecklist || []).map(i => ({ ...i, resolved: true }));
       db.prepare(`
         UPDATE tasks SET pm_approval_status = 'approved', pm_review_comment = ?, pm_review_date = CURRENT_TIMESTAMP, pm_checklist = ?,
-          pm_client_context_draft = ?
+          pm_client_context_draft = ?, human_approval_status = NULL
         WHERE id = ?
       `).run(comment, JSON.stringify(resolvedChecklist), client_context_draft || null, taskId);
+      patchMetadata(db, taskId, { rejected_criteria: undefined });
       // Populate acceptance_criteria if the human hasn't already set one
       if (acceptance_criteria && !task.acceptance_criteria) {
         db.prepare(`UPDATE tasks SET acceptance_criteria = ? WHERE id = ?`).run(acceptance_criteria, taskId);
+        patchMetadata(db, taskId, { planner_criteria: acceptance_criteria });
       }
       // Set priority and complexity from the agent's assessment (only if provided)
       const validPriorities = ['low', 'medium', 'high', 'critical'];
@@ -406,10 +410,9 @@ async function runClarifyAndApprove(task, agent, runner) {
         db.prepare(`UPDATE tasks SET pm_approval_status = 'questioning', pm_pending_question = ? WHERE id = ?`)
           .run(message, taskId);
       } else {
-        const metadata = JSON.parse(task.metadata || '{}');
-        metadata.split_proposal = { message, parts: cleanParts };
-        db.prepare(`UPDATE tasks SET pm_approval_status = 'questioning', pm_pending_question = ?, metadata = ? WHERE id = ?`)
-          .run(message, JSON.stringify(metadata), taskId);
+        patchMetadata(db, taskId, { split_proposal: { message, parts: cleanParts } });
+        db.prepare(`UPDATE tasks SET pm_approval_status = 'questioning', pm_pending_question = ? WHERE id = ?`)
+          .run(message, taskId);
       }
       db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, message) VALUES (?, ?, ?, ?, ?)`)
         .run(uuidv4(), taskId, agent.id, 'pm_question', message);
@@ -418,10 +421,9 @@ async function runClarifyAndApprove(task, agent, runner) {
 
     } else if (block.name === 'suggest_abandon') {
       const { message, reason = '' } = block.input;
-      const metadata = JSON.parse(task.metadata || '{}');
-      metadata.abandon_proposal = { message, reason: String(reason || '').trim() };
-      db.prepare(`UPDATE tasks SET pm_approval_status = 'questioning', pm_pending_question = ?, metadata = ? WHERE id = ?`)
-        .run(message, JSON.stringify(metadata), taskId);
+      patchMetadata(db, taskId, { abandon_proposal: { message, reason: String(reason || '').trim() } });
+      db.prepare(`UPDATE tasks SET pm_approval_status = 'questioning', pm_pending_question = ? WHERE id = ?`)
+        .run(message, taskId);
       db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, message) VALUES (?, ?, ?, ?, ?)`)
         .run(uuidv4(), taskId, agent.id, 'pm_question', message);
       console.log(`[AgentRunner][${runner.id}][${taskId}] suggested abandon (out of scope)`);
@@ -444,24 +446,19 @@ async function runClarifyAndApprove(task, agent, runner) {
   // Deliberately bounded: one extra call, only when the instructions actually name a
   // action the agent then did not use. An ordinary planning run costs exactly what it
   // did before, and this cannot become a loop.
-  const calledAction = response.content.some(b => b.type === 'tool_use' && b.name === 'invoke_action');
-  const outcomeFired = outcomeBlockOf(response);
   const expectedActions = actionsNamedIn(`${systemPrompt}\n${userMessage}`);
-  if (outcomeFired && !calledAction && expectedActions.length) {
+  if (chosen && !actions.length && expectedActions.length) {
     try {
-      const toolResults = response.content
-        .filter(b => b.type === 'tool_use')
-        .map(b => ({ type: 'tool_result', tool_use_id: b.id, content: JSON.stringify({ success: true }) }));
       const followUp = await withHardTimeout((signal) => createMessage({
         ...modelParams(agent, runner),
         max_tokens: 4096,
         system: cachedSystem(systemPrompt),
         tools: getToolSet(runner),
         messages: [
-          { role: 'user', content: userMessage },
+          ...messages,
           { role: 'assistant', content: response.content },
           { role: 'user', content: [
-            ...toolResults,
+            ...toolResultsFor(response, true),
             { type: 'text', text: 'Your instructions reference the action ' + expectedActions.map(h => '_' + h + '_').join(', ') + ', which you have not invoked for this task. If the trigger condition in your instructions is met, invoke it now. If it does not apply, reply briefly saying so and call nothing.' },
           ] },
         ],
@@ -480,20 +477,6 @@ async function runClarifyAndApprove(task, agent, runner) {
     }
   }
 
-  // If the model replied with text only (no tool call), log it as a question fallback
-  if (!response.content.some(b => b.type === 'tool_use')) {
-    const text = response.content.find(b => b.type === 'text')?.text;
-    if (text) {
-      db.prepare(`UPDATE tasks SET pm_approval_status = 'questioning', pm_pending_question = ? WHERE id = ?`)
-        .run(text, taskId);
-      db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, message) VALUES (?, ?, ?, ?, ?)`)
-        .run(uuidv4(), taskId, agent.id, 'pm_question', text);
-      broadcastTask(db, taskId);
-    } else {
-      throw new Error('the AI returned an empty answer.');
-    }
-  }
-
 }
 
 // ---------------------------------------------------------------------------
@@ -507,7 +490,7 @@ const CLIENT_DIR = path.join(PROJECT_ROOT, 'client');
 const IMPLEMENTATION_TOOLS = [
   {
     name: 'bash',
-    description: 'Execute a shell command (git, npm, etc.). Working directory is the project root.',
+    description: `Execute a shell command (git, npm, etc.). Working directory is the project root. It runs in ${COMMAND_SHELL}.`,
     input_schema: {
       type: 'object',
       properties: {
@@ -654,6 +637,12 @@ async function runImplementInWorktree(assignedTask, agent, runner) {
   }
   // Where the agent's bash/read/write actually land.
   const workDir = worktreePath || repoPath;
+  if (!repo.isRepo && metadataOf(task).new_project === undefined) {
+    const isNew = !hasCode(workDir);
+    const wasCoded = db.prepare("SELECT 1 FROM task_logs WHERE task_id = ? AND action = 'pr_created'").get(taskId);
+    patchMetadata(db, taskId, { new_project: isNew && !wasCoded });
+    if (!isNew && !wasCoded && runModeOf(db, task) !== BENCHMARK) saveVersion(taskId, workDir);
+  }
   const saveBranch = () => db.prepare("UPDATE tasks SET metadata = json_set(COALESCE(metadata, '{}'), '$.branch', ?) WHERE id = ?").run(branches.own, taskId);
   const rememberBranch = () => {
     const current = currentBranch(workDir);
@@ -850,7 +839,7 @@ async function runImplementInWorktree(assignedTask, agent, runner) {
 // ---------------------------------------------------------------------------
 
 const TESTING_TOOLS = [
-  { name: 'bash', description: 'Run a shell command in the project.', input_schema: { type: 'object', properties: { command: { type: 'string' } }, required: ['command'] } },
+  { name: 'bash', description: `Run a shell command in the project. It runs in ${COMMAND_SHELL}.`, input_schema: { type: 'object', properties: { command: { type: 'string' } }, required: ['command'] } },
   { name: 'read_file', description: 'Read a file.', input_schema: { type: 'object', properties: { path: { type: 'string', description: 'Relative to the project root' } }, required: ['path'] } },
   {
     name: 'run_tests',
@@ -1372,10 +1361,10 @@ const VERIFYING_TOOLS = [
       properties: {
         matched_path: { type: 'string', description: 'The exact path (relative to repo root) of the document you verified' },
         passed: { type: 'boolean', description: 'True if the document meets the standard and acceptance criteria, false otherwise' },
-        summary: { type: 'string', description: 'One short overall verdict statement, not a list — e.g. "Meets the document standard" or "Fails on 2 of 6 required sections."' },
+        summary: { type: 'string', description: 'One short overall verdict statement, not a list' },
         checks: {
           type: 'array',
-          description: 'Every criterion you actually checked against the standard and acceptance criteria, one per item — a plain pass/fail statement, not a question (e.g. "All 7 required sections are present and in order"), never one of the open clarifying questions a planner would ask.',
+          description: 'Every criterion you actually checked against the standard and acceptance criteria, one per item, as a plain pass/fail statement.',
           items: {
             type: 'object',
             properties: {
@@ -1421,7 +1410,7 @@ async function runVerifyDocument(task, agent, runner) {
   const systemPrompt = buildSystemPrompt(agent, runner, subscriptionId, task.project_id);
 
   const attempts = metadataOf(task).attempts?.[agent.id] || 0;
-  patchMetadata(db, taskId, { verify_checks: [] });
+  patchMetadata(db, taskId, { verify_checks: [], verified_at: undefined });
 
   const findDocument = produced
     ? 'The document is above.'
@@ -1513,7 +1502,7 @@ async function runVerifyDocument(task, agent, runner) {
           .filter(c => c && typeof c.item === 'string' && c.item.trim())
           .map(c => ({ item: c.item.trim(), passed: !!c.passed }));
         const failed = cleanChecks.filter(c => !c.passed).map(c => c.item);
-        patchMetadata(db, taskId, { verified_document_path: matched_path, verify_checks: cleanChecks });
+        patchMetadata(db, taskId, { verified_document_path: matched_path, verify_checks: cleanChecks, verified_at: new Date().toISOString() });
         if (!block.input.passed) {
           sendBack(db, task, agent, { countAs: agent.id, action: 'verification_failed', feedback: { path: matched_path, summary, failed } });
         } else if (failed.length) {
@@ -1681,7 +1670,9 @@ async function dispatch(taskId) {
   const meter = newUsageMeter(runner.max_run_cost_usd);
   const run = trackRun(taskId);
   meter.signal = run.controller.signal;
-  broadcastTask(db, taskId);
+  meter.task_id = taskId;
+  db.prepare('UPDATE tasks SET progress = 0 WHERE id = ?').run(taskId);
+  setStep(taskId, 'Reading the task');
   try {
     if (!handler) throw new Error(`no handler is registered for "${runner.handler}".`);
     await usageStore.run(meter, () => handler(task, agent, runner));

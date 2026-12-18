@@ -66,6 +66,10 @@ function listProjectFiles(root, rel = '', out = []) {
   return out;
 }
 
+function hasCode(dir) {
+  return listProjectFiles(dir).some(f => PREP_CODE_EXT.test(f) && !PREP_IS_CONFIG.test(f));
+}
+
 function prepareTestContext(workDir, task, { withSource, isCopy }) {
   const sections = [
     '## Already read for you',
@@ -132,7 +136,7 @@ async function runProjectTests(input, workDir, runs, limitMs) {
     result = await runCommand(command, cwd, Math.max(1000, allowed - (Date.now() - startedAt)), TEST_ENV);
   }
   run.usedMs = Date.now() - startedAt;
-  Object.assign(run, { success: result.success, timedOut: result.timedOut, missing: result.missing });
+  Object.assign(run, { success: result.success, timedOut: result.timedOut, missing: result.missing, output: result.output });
   if (setup?.trim()) runs.filter(r => r.command === command && r.cwd === cwd && !r.setupDone).forEach(r => { r.replaced = true; });
   runs.push(run);
 
@@ -143,4 +147,4 @@ async function runProjectTests(input, workDir, runs, limitMs) {
   return { status, output: clipTestOutput(result.output) };
 }
 
-module.exports = { COMMAND_SHELL, BASH_FORBIDDEN, commandBlocked, checkWork, prepareTestContext, runProjectTests };
+module.exports = { COMMAND_SHELL, BASH_FORBIDDEN, commandBlocked, checkWork, hasCode, prepareTestContext, runProjectTests };

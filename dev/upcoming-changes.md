@@ -14,8 +14,8 @@ Planned but not built, in priority order.
 - **2026-12-07 — Compare old and new agent texts in the benchmark.** The texts were shortened in December 2026 without a real run.
 - **2026-12-07 — CI step for the test suite.** Run `npm test` on every PR.
 - **2026-12-10 — Check action names on save.** Warn when an action name in an instruction doesn't exist. Typing `__` opens a search box to pick from the list of actions.
-- **2026-12-10 — Scoping actions.** Settings for who may use which action, for example per agent or board. Every layer can still ask for any action in text. Not designed yet.
-- **2026-12-07 — A last turn with the result.** The Coder's run ends before it sees the PR the server creates, so "send the link when the PR is created" can't be followed. Not decided yet.
+- **2026-12-10 — Scoping actions.** Settings for who may use which action, for example per agent or board. Every layer can still ask for any action in text. Waits on: a design.
+- **2026-12-07 — A last turn with the result.** The Coder's run ends before it sees the PR the server creates, so "send the link when the PR is created" can't be followed. Waits on: a decision.
 
 ## Testing
 

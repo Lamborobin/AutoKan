@@ -184,6 +184,11 @@ function changesBetween(repoPath, before, commit) {
   try { return gitIn(repoPath)('diff', '--stat', '--patch', before, commit); } catch { return ''; }
 }
 
+function filesChangedBetween(repoPath, before, commit) {
+  if (!before || !commit) return [];
+  try { return gitIn(repoPath)('diff', '--name-only', before, commit).split('\n').filter(Boolean); } catch { return []; }
+}
+
 async function checkoutForTesting(task, repoPath) {
   const repo = detectRepo(repoPath);
   if (!repo.isRepo) return null;
@@ -226,4 +231,4 @@ function saveNewTests(task, checkout, files) {
   if (head !== checkout.commit) git('branch', '-f', checkout.branch, head);
 }
 
-module.exports = { checkoutVersion, findMergedVersion, changesBetween, detectRepo, worktreePathFor, taskBranch, currentBranch, readBranches, createWorktree, keepOnTaskBranch, isOnRemote, renameBranch, pushTargets, removeWorktree, checkoutForTesting, removeTestCheckout, saveNewTests };
+module.exports = { checkoutVersion, findMergedVersion, changesBetween, filesChangedBetween, detectRepo, worktreePathFor, taskBranch, currentBranch, readBranches, createWorktree, keepOnTaskBranch, isOnRemote, renameBranch, pushTargets, removeWorktree, checkoutForTesting, removeTestCheckout, saveNewTests };

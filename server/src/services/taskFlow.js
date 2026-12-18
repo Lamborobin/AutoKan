@@ -122,9 +122,9 @@ function sendBack(db, task, agent, { countAs, action, feedback, what = 'Not appr
   }
   const worker = tried < MAX_ATTEMPTS && workerToReturnTo(db, task);
   if (!worker) {
-    sendToHumanAction(db, task, agent, tried >= MAX_ATTEMPTS
-      ? `${what} after ${tried} attempts. The last time: ${feedback.summary}${missed}`
-      : `${what}, and nobody who worked on the task can take it back: ${feedback.summary}${missed}`, { action });
+    const why = tried >= MAX_ATTEMPTS ? `${what} after ${tried} attempts. The last time: ` : `${what}, and nobody who worked on the task can take it back: `;
+    const full = `${feedback.summary}${missed}`;
+    sendToHumanAction(db, task, agent, why + (feedback.short || full), { action, message: why + full });
     return;
   }
   addLog(db, task.id, agent?.id, action, `${what} (attempt ${tried} of ${MAX_ATTEMPTS}): ${feedback.summary}${missed}`);
@@ -148,7 +148,7 @@ function approveWork(db, task, agent, kind, { action, message }) {
 
 function feedbackText(feedback) {
   if (!feedback) return '';
-  return ['## The last version was not approved', feedback.summary, ...(feedback.failed || []).map(item => `- Not met: ${item}`)].join('\n');
+  return ['## The last version was not approved', feedback.summary, ...(feedback.failed || []).map(item => `- Not met: ${item}`), ...(feedback.files?.length ? [`Files changed for this task so far: ${feedback.files.join(', ')}`] : [])].join('\n');
 }
 
 module.exports = { MAX_ATTEMPTS, KINDS, REVIEW, APPROVE, metadataOf, patchMetadata, addLog, parseFlowSettings, sendToHumanAction, sendToVerifying, sendBack, approveWork, feedbackText };

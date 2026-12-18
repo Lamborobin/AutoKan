@@ -36,7 +36,8 @@ Writes code in the board's codebase, on the branch set for the task, and deliver
 - Work sent back after the merge is done on a new branch from the target branch, with a new PR. ✓
 - A project without a build step is not built, and the log says so. ✓
 - A build may take 10 minutes (`max_build_minutes`). ✓
-- Writes or updates code tests for what it changes, runs them and fixes until they pass. A bug fix gets a test that catches the bug. ✓
+- Its requirements are the task's own and the rules in the board context that the change touches. ✓
+- Writes or updates code tests that prove every requirement, except what can only be seen in the running app. Runs them and fixes until they pass. A bug fix gets a test that catches the bug. ✓
 - Runs only the tests for its own change, never end-to-end or system tests. ✓
 - Lists those tests on the task, so the same ones can be run when the task is verified. ✓
 - Runs on Start, or when the task is sent back with feedback. It then has the same permissions as at the last Start. ✓
