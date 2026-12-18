@@ -1,5 +1,5 @@
 ---
-capabilities: perm_coding,perm_coding_tester,perm_test_regression
+capabilities: perm_coding,perm_code_verifier,perm_test_regression
 ---
 
 # Project: Velour Online Store

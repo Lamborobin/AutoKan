@@ -1,5 +1,4 @@
-## YOUR TURN — FOLLOW-UP
+## Next turn
 
-The human has answered. Re-evaluate the checklist and mark any newly resolved items.
-- If all items are now resolved → call `approve_task` immediately.
-- If items are still unresolved → ask about ALL of them in one message (numbered list). Do NOT split across multiple round trips. Do NOT re-ask anything already clearly answered.
+1. Update the checklist from what the human has said. Keep what the human has ticked.
+2. If everything is settled, call `approve_task`. Otherwise call `ask_question` with everything that is still open, in one numbered list.

@@ -10,6 +10,7 @@ const { requireAuth } = require('../middleware/auth');
 const { scaffoldProjectInstructions } = require('../utils/instructions');
 const runnersRegistry = require('../seed/runners.json');
 const sectorsRegistry = require('../seed/sectors.json');
+const { parseFlowSettings } = require('../services/taskFlow');
 
 // Derive which capability IDs to hide for a given sector.
 // Mirrors the same helper in seed/index.js — sector allow-list is the source of truth.
@@ -47,7 +48,7 @@ function enrichProject(p) {
   // via git, a locally-linked folder needs its own .git dir checked. Auto-complete
   // (PR-based) only makes sense when there's a real repo to open a PR against.
   const hasGit = !!p.repo_url || (pathExists && fs.existsSync(path.join(PROJECT_ROOT, p.client_path, '.git')));
-  return { ...p, path_exists: pathExists, has_git: hasGit, pr_workflow: boardHasPrWorkflow(p.hidden_capability_ids) };
+  return { ...p, path_exists: pathExists, has_git: hasGit, pr_workflow: boardHasPrWorkflow(p.hidden_capability_ids), flow_settings: parseFlowSettings(p.flow_settings) };
 }
 
 // Sector comes from the client when a client is linked (sector is a client-level property).
@@ -217,13 +218,13 @@ router.post('/', requireAuth, (req, res) => {
   // Scaffold per-project instruction files (copies system defaults + blank client.md)
   try { scaffoldProjectInstructions(id, 'sub_default'); } catch (e) { console.warn('Could not scaffold instructions:', e.message); }
 
-  res.status(201).json(project);
+  res.status(201).json(enrichProject(project));
 });
 
 // PATCH /api/projects/:id
 router.patch('/:id', requireAuth, (req, res) => {
   const db = getDb();
-  const { name, description, client_name, client_id, color, emoji, repo_url, client_path } = req.body;
+  const { name, description, client_name, client_id, color, emoji, repo_url, client_path, flow_settings } = req.body;
   const project = db.prepare('SELECT * FROM projects WHERE id = ?').get(req.params.id);
   if (!project) return res.status(404).json({ error: 'Project not found' });
 
@@ -254,6 +255,7 @@ router.patch('/:id', requireAuth, (req, res) => {
       emoji = COALESCE(?, emoji),
       repo_url = ?,
       client_path = ?,
+      flow_settings = ?,
       updated_at = CURRENT_TIMESTAMP
     WHERE id = ?
   `).run(
@@ -265,6 +267,7 @@ router.patch('/:id', requireAuth, (req, res) => {
     emoji || null,
     repo_url !== undefined ? (repo_url || null) : project.repo_url,
     client_path !== undefined ? (client_path || null) : project.client_path,
+    flow_settings !== undefined ? JSON.stringify(parseFlowSettings(JSON.stringify(flow_settings))) : project.flow_settings,
     req.params.id
   );
 

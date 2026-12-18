@@ -13,15 +13,15 @@ Writes code in the board's codebase, on the branch set for the task, and deliver
 | Outcome | Task goes to |
 |---|---|
 | Done, PR opened | Human Action, to review and merge the PR ✓ |
-| The PR is merged by a person | Verifying, by itself ? |
-| The PR is closed without being merged | Stays in Human Action, saying so ? |
-| Done, but pushing was not allowed | Human Action, saying which branch the work is on and that it is not pushed ? |
-| Done, PR could not be opened | Human Action, saying the PR must be created by hand ? |
+| The PR is merged by a person | Verifying, by itself ✓ |
+| The PR is closed without being merged | Stays in Human Action, saying so ✓ |
+| Done, but pushing was not allowed | Human Action, saying which branch the work is on and that it is not pushed ✓ |
+| Done, PR could not be opened | Human Action, saying the PR must be created by hand ✓ |
 | Done, auto-complete on and merge allowed | The server merges the PR → Verifying. The merge fails or is not allowed by the repository's rules → Human Action, to merge it by hand ✓ |
 | Done, pushed straight to the target branch | Verifying, without a PR ✓ |
-| Done, in a folder without git | Verifying, to be checked at once. With "Review before verifying" on → Human Action ? |
+| Done, in a folder without git | Verifying, to be checked at once. With "Review before verifying" on → Human Action ✓ |
 | Build fails | Back to the Coder with the error. The third time → Human Action ✓ |
-| Its tests fail | The same as when the build fails ? |
+| Its tests fail | The same as when the build fails ✓ |
 | Build tool is not installed on the machine | Human Action, saying which one ✓ |
 | Asks for help | Human Action with its reason ✓ |
 
@@ -31,15 +31,16 @@ Writes code in the board's codebase, on the branch set for the task, and deliver
 - How branches are used follows the board context. The default is a branch per task and a PR to the main branch. ✓
 - Pushes only when that is enabled. Pushing to a shared branch, such as main, needs its own permission. ✓
 - Never opens or merges a PR itself; the server does. ✓
-- A task with a PR goes to Verifying only when the PR is merged. The server checks open PRs regularly, without anyone opening the task. If AutoKan cannot read the PR, a person moves the task. ?
-- Auto-complete waits for the PR's own checks, such as the customer's pipeline. If one fails, the PR is not merged and the Coder gets the error, the same as when the build fails. ?
-- Work sent back after the merge is done on a new branch from the target branch, with a new PR. ?
+- A task with a PR goes to Verifying only when the PR is merged. The server checks open PRs regularly, without anyone opening the task. If AutoKan cannot read the PR, a person moves the task. ✓
+- Auto-complete waits for the PR's own checks, such as the customer's pipeline. If one fails, the PR is not merged and the Coder gets the error, the same as when the build fails. ✓
+- Work sent back after the merge is done on a new branch from the target branch, with a new PR. ✓
 - A project without a build step is not built, and the log says so. ✓
 - A build may take 10 minutes (`max_build_minutes`). ✓
-- Writes or updates code tests for what it changes, runs them and fixes until they pass. A bug fix gets a test that catches the bug. ?
-- Runs only the tests for its own change, never end-to-end or system tests. ?
-- Lists those tests on the task, so the same ones can be run when the task is verified. ?
-- Runs on Start, or when the task is sent back with feedback. It then has the same permissions as at the last Start. ?
+- Its requirements are the task's own and the rules in the board context that the change touches. ✓
+- Writes or updates code tests that prove every requirement, except what can only be seen in the running app. Runs them and fixes until they pass. A bug fix gets a test that catches the bug. ✓
+- Runs only the tests for its own change, never end-to-end or system tests. ✓
+- Lists those tests on the task, so the same ones can be run when the task is verified. ✓
+- Runs on Start, or when the task is sent back with feedback. It then has the same permissions as at the last Start. ✓
 - Actions wait until the project builds. ✓
 - Unfinished work stays in the copy on every stop except done. ✓
 

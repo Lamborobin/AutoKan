@@ -6,11 +6,15 @@ const { getDb } = require('../db');
 const { requirePermission, attachAgent, requireAuth } = require('../middleware/auth');
 const { triggerRunner, isRunning, stopRun } = require('../services/agentRunner');
 const { capabilityActions, defaultEnabledFor, enabledList, runModeOf, LIVE, notifyHumanActionMembers } = require('../services/effects');
+const { runningStep } = require('../services/runs');
 const { broadcast } = require('../sse');
 const { sendMentionEmail } = require('../services/emailService');
 const { createNotification } = require('../services/notificationsService');
 const { PROJECT_ROOT } = require('../utils/instructions');
-const { canAgentBeInColumn, settleOwner, isBoardMember, userName } = require('../utils/assignment');
+const { canAgentBeInColumn, settleOwner, previousWorker, isBoardMember, userName } = require('../utils/assignment');
+const { patchMetadata } = require('../services/taskFlow');
+const { detectRepo } = require('../services/gitWorkspace');
+const { checkPr, prWasMerged } = require('../services/pullRequests');
 
 const router = express.Router();
 
@@ -55,6 +59,7 @@ function fmt(task) {
     allowed_effects: enabledList(task),
     is_locked: isTaskLocked(task),
     is_running: isRunning(task.id),
+    running_step: runningStep(task.id),
   };
 }
 
@@ -86,6 +91,8 @@ router.get('/', attachAgent, (req, res) => {
       pm_checklist: t.pm_checklist ? JSON.parse(t.pm_checklist) : null,
       is_locked: isTaskLocked(t),
       is_running: isRunning(t.id),
+
+      running_step: runningStep(t.id),
     })));
 });
 
@@ -110,6 +117,8 @@ router.get('/:id', attachAgent, (req, res) => {
     pm_checklist: task.pm_checklist ? JSON.parse(task.pm_checklist) : null,
     is_locked: isTaskLocked(task),
     is_running: isRunning(task.id),
+
+    running_step: runningStep(task.id),
     logs
   });
 });
@@ -323,8 +332,14 @@ router.patch('/:id', requirePermission('task:update'), (req, res) => {
       }
     }
 
-    if (task.column_id === 'col_backlog' && capabilities.includes('perm_planning') && !task.pm_approval_status) {
-      db.prepare(`UPDATE tasks SET pm_approval_status = 'pending' WHERE id = ?`).run(task.id);
+    const isPlanner = capabilities.includes('perm_planning');
+    if (!isPlanner && task.pm_approval_status && task.pm_approval_status !== 'approved') {
+      const { split_proposal, abandon_proposal, ...metadata } = JSON.parse(db.prepare('SELECT metadata FROM tasks WHERE id = ?').get(task.id).metadata || '{}');
+      db.prepare('UPDATE tasks SET pm_approval_status = NULL, human_approval_status = NULL, pm_pending_question = NULL, pm_checklist = NULL, metadata = ? WHERE id = ?')
+        .run(JSON.stringify(metadata), task.id);
+    }
+    if (task.column_id === 'col_backlog' && isPlanner && task.pm_approval_status !== 'approved' && !task.pm_pending_question) {
+      db.prepare(`UPDATE tasks SET pm_approval_status = COALESCE(pm_approval_status, 'pending') WHERE id = ?`).run(task.id);
       db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, message) VALUES (?, ?, ?, ?, ?)`)
         .run(uuidv4(), task.id, agentId, 'pm_review_requested', 'PM review automatically requested on assignment');
       shouldTrigger = true;
@@ -358,8 +373,12 @@ router.get('/:id/start-options', attachAgent, (req, res) => {
   const selected = configured
     || defaultEnabledFor(capability, runModeOf(db, task), { autoComplete: !!task.auto_complete });
 
+  const board = db.prepare('SELECT client_path FROM projects WHERE id = ?').get(task.project_id);
+  const repo = capability === 'perm_coding' && board?.client_path ? detectRepo(path.join(PROJECT_ROOT, board.client_path)) : null;
+
   res.json({
     capability,
+    git: repo && (repo.hasRemote ? 'remote' : repo.isRepo ? 'local' : 'none'),
     available,
     selected: selected.filter(e => available.includes(e)),
     // Planning dispatches off the dropdown and has nothing to configure, so the
@@ -376,7 +395,7 @@ router.post('/:id/start', requirePermission('task:create'), (req, res) => {
   const task = db.prepare('SELECT * FROM tasks WHERE id = ?').get(req.params.id);
   if (!task) return res.status(404).json({ error: 'Task not found' });
 
-  const { assigned_agent_id, allowed_effects } = req.body;
+  const { assigned_agent_id, allowed_effects, auto_complete } = req.body;
   const agentId = assigned_agent_id !== undefined ? assigned_agent_id : task.assigned_agent_id;
   if (!agentId) return res.status(400).json({ error: 'A task needs an assigned agent before it can be started' });
   const working = workingAgent(task, db);
@@ -408,6 +427,8 @@ router.post('/:id/start', requirePermission('task:create'), (req, res) => {
 
   db.prepare('UPDATE tasks SET assigned_agent_id = ?, assigned_user_id = NULL, allowed_effects = ? WHERE id = ?')
     .run(agentId, JSON.stringify(effects), task.id);
+  if (auto_complete !== undefined) db.prepare('UPDATE tasks SET auto_complete = ? WHERE id = ?').run(auto_complete ? 1 : 0, task.id);
+  patchMetadata(db, task.id, { attempts: undefined });
 
   const actor = req.agent && db.prepare('SELECT id FROM agents WHERE id = ?').get(req.agent.id) ? req.agent.id : null;
   db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, message) VALUES (?, ?, ?, ?, ?)`)
@@ -448,8 +469,7 @@ router.post('/:id/move', requirePermission('task:move'), (req, res) => {
   if (!col) return res.status(400).json({ error: 'Invalid column_id' });
 
   // Locked tasks cannot move until PM + human both approve — humans can always override
-  const agentIdHeader = req.headers['x-agent-id'];
-  if (isTaskLocked(task) && agentIdHeader !== 'human') {
+  if (isTaskLocked(task) && req.agent?.id !== 'human') {
     return res.status(409).json({
       error: 'Task is locked in planning phase. Complete PM review and human sign-off before moving.',
       is_locked: true,
@@ -463,6 +483,9 @@ router.post('/:id/move', requirePermission('task:move'), (req, res) => {
 
   const fromColumn = task.column_id;
   db.prepare('UPDATE tasks SET column_id = ? WHERE id = ?').run(column_id, task.id);
+  if (fromColumn === 'col_humanaction' && column_id !== fromColumn) {
+    db.prepare('UPDATE tasks SET requires_human_action = 0, human_action_reason = NULL WHERE id = ?').run(task.id);
+  }
 
   const agentId = req.agent && db.prepare('SELECT id FROM agents WHERE id = ?').get(req.agent.id) ? req.agent.id : null;
   db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, from_column, to_column, message) VALUES (?, ?, ?, ?, ?, ?, ?)`)
@@ -489,6 +512,10 @@ router.post('/:id/toggle_checklist_item', requirePermission('task:update'), (req
   const task = db.prepare('SELECT * FROM tasks WHERE id = ?').get(req.params.id);
   if (!task) return res.status(404).json({ error: 'Task not found' });
 
+  const working = workingAgent(task, db);
+  if (working) return res.status(409).json({ error: `${working} is working on this task. Wait until it is done.` });
+  if (task.pm_approval_status === 'approved') return res.status(400).json({ error: 'The plan is already finished' });
+
   const checklist = JSON.parse(task.pm_checklist || '[]');
   const { index } = req.body;
 
@@ -498,7 +525,11 @@ router.post('/:id/toggle_checklist_item', requirePermission('task:update'), (req
 
   const nowResolved = !checklist[index].resolved;
   checklist[index] = { ...checklist[index], resolved: nowResolved, manuallyResolved: nowResolved || undefined };
-  db.prepare('UPDATE tasks SET pm_checklist = ? WHERE id = ?').run(JSON.stringify(checklist), task.id);
+  const { split_proposal, abandon_proposal } = JSON.parse(task.metadata || '{}');
+  const allResolved = checklist.every(i => i.resolved);
+  const runAgain = allResolved && !!task.pm_approval_status && !split_proposal && !abandon_proposal;
+  db.prepare('UPDATE tasks SET pm_checklist = ?, pm_pending_question = ? WHERE id = ?')
+    .run(JSON.stringify(checklist), runAgain ? null : task.pm_pending_question, task.id);
 
   const agentId = req.agent && db.prepare('SELECT id FROM agents WHERE id = ?').get(req.agent.id) ? req.agent.id : null;
   const item = checklist[index];
@@ -511,10 +542,7 @@ router.post('/:id/toggle_checklist_item', requirePermission('task:update'), (req
   res.json(fmtUpdated);
   broadcast('task_updated', { task: fmtUpdated });
 
-  // Trigger PM to re-evaluate, but only if PM is actively reviewing and not waiting for human to answer
-  if (task.pm_approval_status && task.pm_approval_status !== 'approved' && !updated.pm_pending_question) {
-    triggerRunner(task.id);
-  }
+  if (runAgain) triggerRunner(task.id);
 });
 
 // POST /tasks/:id/log — add a log entry
@@ -555,67 +583,57 @@ router.post('/:id/request_human', requirePermission('task:request_human'), (req,
   notifyHumanActionMembers(db, task.id, reason || 'Human action required').catch(() => {});
 });
 
-// POST /tasks/:id/approve_pr — human approves the PR, moves task to Verifying
-router.post('/:id/approve_pr', requirePermission('task:approve'), (req, res) => {
+// POST /tasks/:id/verify_again — run the last check again from the beginning
+router.post('/:id/verify_again', requirePermission('task:create'), (req, res) => {
   const db = getDb();
   const task = db.prepare('SELECT * FROM tasks WHERE id = ?').get(req.params.id);
   if (!task) return res.status(404).json({ error: 'Task not found' });
   if (task.column_id !== 'col_humanaction') return res.status(400).json({ error: 'Task is not in Human Action' });
-  if (!task.pr_url) return res.status(400).json({ error: 'No PR URL on this task' });
+  const working = workingAgent(task, db);
+  if (working) return res.status(409).json({ error: `${working} is already working on this task.` });
+  const verifier = previousWorker(db, task, 'col_verifying');
+  if (!verifier?.agent_id) return res.status(400).json({ error: 'No agent has checked this task, so there is nothing to run again' });
 
-  db.prepare(`UPDATE tasks SET column_id = 'col_verifying', requires_human_action = 0, human_action_reason = NULL WHERE id = ?`)
-    .run(task.id);
+  db.prepare("UPDATE tasks SET column_id = 'col_verifying', assigned_agent_id = ?, assigned_user_id = NULL, allowed_effects = ?, requires_human_action = 0, human_action_reason = NULL WHERE id = ?")
+    .run(verifier.agent_id, verifier.allowed_effects, task.id);
+  patchMetadata(db, task.id, { attempts: undefined });
+  db.prepare('INSERT INTO task_logs (id, task_id, agent_id, action, from_column, to_column, message) VALUES (?, ?, NULL, ?, ?, ?, ?)')
+    .run(uuidv4(), task.id, 'moved', 'col_humanaction', 'col_verifying', `Checked again by ${verifier.name}`);
 
-  db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, from_column, to_column, message) VALUES (?, ?, ?, ?, ?, ?, ?)`)
-    .run(uuidv4(), task.id, null, 'pr_approved', 'col_humanaction', 'col_verifying', `PR approved, moved to Verifying`);
-  settleOwner(db, task.id, 'col_humanaction');
-
-  const updated = db.prepare('SELECT * FROM tasks WHERE id = ?').get(task.id);
-  const fmtUpdated = fmt(updated);
-  res.json(fmtUpdated);
-  broadcast('task_updated', { task: fmtUpdated });
+  const updated = fmt(db.prepare('SELECT * FROM tasks WHERE id = ?').get(task.id));
+  res.json(updated);
+  broadcast('task_updated', { task: updated });
+  triggerRunner(task.id);
 });
 
-// GET /tasks/:id/check_pr — check GitHub; if merged, auto-advance to Verifying
+// POST /tasks/:id/approve_pr — a person says the PR is merged
+router.post('/:id/approve_pr', requirePermission('task:approve'), async (req, res, next) => {
+  try {
+    const db = getDb();
+    const read = () => db.prepare('SELECT * FROM tasks WHERE id = ?').get(req.params.id);
+    const task = read();
+    if (!task) return res.status(404).json({ error: 'Task not found' });
+    if (task.column_id !== 'col_humanaction') return res.status(400).json({ error: 'Task is not in Human Action' });
+    if (!task.pr_url) return res.status(400).json({ error: 'No PR URL on this task' });
+
+    const status = await checkPr(db, task);
+    if (status === 'open') return res.status(409).json({ error: 'The pull request is not merged yet. Merge it first.' });
+    if (status === 'closed') return res.status(409).json({ error: 'The pull request was closed without being merged.' });
+    if (read().column_id === 'col_humanaction') prWasMerged(db, read(), null);
+    res.json(fmt(read()));
+  } catch (err) {
+    next(err);
+  }
+});
+
+// GET /tasks/:id/check_pr — if the PR is merged, the task goes to Verifying
 router.get('/:id/check_pr', requirePermission('task:approve'), async (req, res, next) => {
   try {
     const db = getDb();
-    const task = db.prepare('SELECT * FROM tasks WHERE id = ?').get(req.params.id);
-    if (!task) return res.status(404).json({ error: 'Task not found' });
-    if (!task.pr_url) return res.json({ merged: false });
-
-    const prMatch = task.pr_url.match(/github\.com\/([^/]+)\/([^/]+)\/pull\/(\d+)/);
-    if (!prMatch) return res.json({ merged: false });
-
-    const [, owner, repo, prNumber] = prMatch;
-    const headers = { 'User-Agent': 'AutoKan', 'Accept': 'application/vnd.github.v3+json' };
-    if (process.env.GITHUB_TOKEN) headers['Authorization'] = `token ${process.env.GITHUB_TOKEN}`;
-
-    let prData = null;
-    try {
-      const resp = await fetch(`https://api.github.com/repos/${owner}/${repo}/pulls/${prNumber}`, { headers });
-      if (resp.ok) prData = await resp.json();
-    } catch { /* network error — treat as not merged */ }
-
-    if (!prData || !prData.merged_at) return res.json({ merged: false });
-
-    // Always record the pr_approved event so the UI knows not to re-check on future opens
-    const alreadyLogged = db.prepare(`SELECT id FROM task_logs WHERE task_id = ? AND action = 'pr_approved'`).get(task.id);
-    if (!alreadyLogged) {
-      db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, from_column, to_column, message) VALUES (?, ?, ?, ?, ?, ?, ?)`)
-        .run(uuidv4(), task.id, null, 'pr_approved', task.column_id, 'col_verifying', 'PR merged on GitHub');
-    }
-
-    if (task.column_id === 'col_humanaction') {
-      db.prepare(`UPDATE tasks SET column_id = 'col_verifying', requires_human_action = 0, human_action_reason = NULL WHERE id = ?`)
-        .run(task.id);
-      settleOwner(db, task.id, 'col_humanaction');
-    }
-
-    const updated = db.prepare('SELECT * FROM tasks WHERE id = ?').get(task.id);
-    const fmtUpdated = fmt(updated);
-    res.json({ merged: true, task: fmtUpdated });
-    broadcast('task_updated', { task: fmtUpdated });
+    const read = () => db.prepare('SELECT * FROM tasks WHERE id = ?').get(req.params.id);
+    if (!read()) return res.status(404).json({ error: 'Task not found' });
+    const status = read().pr_url ? await checkPr(db, read()) : 'unknown';
+    res.json({ merged: status === 'merged', task: fmt(read()) });
   } catch (err) {
     next(err);
   }
@@ -676,25 +694,11 @@ router.post('/:id/sync_github', requireAuth, async (req, res, next) => {
     };
 
     let added = 0;
-    let merged = false;
 
-    // 1. PR status — check if merged, auto-advance task if needed
     const prData = await ghGet(`/repos/${owner}/${repo}/pulls/${prNumber}`);
-    if (prData?.merged_at) {
-      merged = true;
-      const alreadyLogged = db.prepare(`SELECT id FROM task_logs WHERE task_id = ? AND action = 'pr_approved'`).get(task.id);
-      if (!alreadyLogged) {
-        db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, from_column, to_column, message) VALUES (?, ?, NULL, ?, ?, ?, ?)`)
-          .run(uuidv4(), task.id, 'pr_approved', task.column_id, 'col_verifying', 'PR merged on GitHub');
-        added++;
-      }
-      if (task.column_id === 'col_humanaction') {
-        db.prepare(`UPDATE tasks SET column_id = 'col_verifying', requires_human_action = 0, human_action_reason = NULL WHERE id = ?`)
-          .run(task.id);
-        settleOwner(db, task.id, 'col_humanaction');
-        const advanced = db.prepare('SELECT * FROM tasks WHERE id = ?').get(task.id);
-        broadcast('task_updated', { task: fmt(advanced) });
-      }
+    const merged = !!prData?.merged_at;
+    if (merged) {
+      await checkPr(db, task);
     }
 
     // 2. Comments — collect unique commenters across thread, reviews, and inline comments.
@@ -762,36 +766,13 @@ router.post('/:id/sync_github', requireAuth, async (req, res, next) => {
     }
 
     const syncedAt = new Date().toISOString();
-    metadata.github_synced_at = syncedAt;
-    db.prepare('UPDATE tasks SET metadata = ? WHERE id = ?').run(JSON.stringify(metadata), task.id);
+    patchMetadata(db, task.id, { github_synced_at: syncedAt });
 
     const updatedTask = merged ? fmt(db.prepare('SELECT * FROM tasks WHERE id = ?').get(task.id)) : null;
     res.json({ added, synced_at: syncedAt, merged, logs: getLogs(), ...(updatedTask ? { task: updatedTask } : {}) });
   } catch (err) {
     next(err);
   }
-});
-
-// POST /tasks/:id/pm_question — PM posts a clarifying question
-router.post('/:id/pm_question', requirePermission('task:update'), (req, res) => {
-  const db = getDb();
-  const task = db.prepare('SELECT * FROM tasks WHERE id = ?').get(req.params.id);
-  if (!task) return res.status(404).json({ error: 'Task not found' });
-
-  const { question } = req.body;
-  if (!question) return res.status(400).json({ error: 'question is required' });
-
-  db.prepare(`UPDATE tasks SET pm_approval_status = 'questioning', pm_pending_question = ? WHERE id = ?`)
-    .run(question, task.id);
-
-  const agentId = req.agent && db.prepare('SELECT id FROM agents WHERE id = ?').get(req.agent.id) ? req.agent.id : null;
-  db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, message) VALUES (?, ?, ?, ?, ?)`)
-    .run(uuidv4(), task.id, agentId, 'pm_question', question);
-
-  const updated = db.prepare('SELECT * FROM tasks WHERE id = ?').get(task.id);
-  const fmtUpdated = fmt(updated);
-  res.json(fmtUpdated);
-  broadcast('task_updated', { task: fmtUpdated });
 });
 
 // POST /tasks/:id/answer — human answers PM's pending question
@@ -929,56 +910,6 @@ router.post('/:id/abandon', requirePermission('task:update'), (req, res) => {
   broadcast('task_archived', { id: task.id });
 });
 
-// POST /tasks/:id/request_pm_review — request PM review (human initiates)
-router.post('/:id/request_pm_review', requirePermission('task:update'), (req, res) => {
-  const db = getDb();
-  const task = db.prepare('SELECT * FROM tasks WHERE id = ?').get(req.params.id);
-  if (!task) return res.status(404).json({ error: 'Task not found' });
-
-  if (task.column_id !== 'col_backlog') {
-    return res.status(400).json({ error: 'PM review can only be requested in Backlog' });
-  }
-
-  db.prepare(`UPDATE tasks SET pm_approval_status = 'pending' WHERE id = ?`).run(task.id);
-
-  const agentId = req.agent && db.prepare('SELECT id FROM agents WHERE id = ?').get(req.agent.id) ? req.agent.id : null;
-  db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, message) VALUES (?, ?, ?, ?, ?)`)
-    .run(uuidv4(), task.id, agentId, 'pm_review_requested', 'PM review requested');
-
-  const updated = db.prepare('SELECT * FROM tasks WHERE id = ?').get(task.id);
-  const fmtUpdated = fmt(updated);
-  res.json(fmtUpdated);
-  broadcast('task_updated', { task: fmtUpdated });
-});
-
-// POST /tasks/:id/pm_review — PM submits review
-router.post('/:id/pm_review', requirePermission('task:update'), (req, res) => {
-  const db = getDb();
-  const task = db.prepare('SELECT * FROM tasks WHERE id = ?').get(req.params.id);
-  if (!task) return res.status(404).json({ error: 'Task not found' });
-
-  const { comment, approved } = req.body;
-  if (approved === undefined) return res.status(400).json({ error: 'approved field is required' });
-
-  const status = approved ? 'approved' : 'rejected';
-  db.prepare(`UPDATE tasks SET pm_approval_status = ?, pm_review_comment = ?, pm_review_date = CURRENT_TIMESTAMP WHERE id = ?`)
-    .run(status, comment || null, task.id);
-
-  const agentId = req.agent && db.prepare('SELECT id FROM agents WHERE id = ?').get(req.agent.id) ? req.agent.id : null;
-  db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, message) VALUES (?, ?, ?, ?, ?)`)
-    .run(uuidv4(), task.id, agentId, 'pm_reviewed', `PM review: ${approved ? 'approved' : 'rejected'} - ${comment || ''}`);
-
-  if (agentId) {
-    db.prepare(`INSERT INTO task_approvals (id, task_id, approver_id, approval_type, status, comment) VALUES (?, ?, ?, ?, ?, ?)`)
-      .run(uuidv4(), task.id, agentId, 'pm_review', status, comment || null);
-  }
-
-  const updated = db.prepare('SELECT * FROM tasks WHERE id = ?').get(task.id);
-  const fmtUpdated = fmt(updated);
-  res.json(fmtUpdated);
-  broadcast('task_updated', { task: fmtUpdated });
-});
-
 // POST /tasks/:id/approve — human approves task
 router.post('/:id/approve', requirePermission('task:update'), (req, res) => {
   const db = getDb();
@@ -1023,9 +954,16 @@ router.post('/:id/reject', requirePermission('task:update'), (req, res) => {
 
   const { comment } = req.body;
   if (!comment) return res.status(400).json({ error: 'comment is required for rejection' });
+  if (task.pm_approval_status !== 'approved' || task.human_approval_status === 'approved') {
+    return res.status(400).json({ error: 'There is no plan waiting for sign-off' });
+  }
 
-  db.prepare(`UPDATE tasks SET human_approval_status = 'rejected', human_review_comment = ?, human_review_date = CURRENT_TIMESTAMP WHERE id = ?`)
-    .run(comment, task.id);
+  const { planner_criteria, ...metadata } = JSON.parse(task.metadata || '{}');
+  const criteria = task.acceptance_criteria === planner_criteria ? null : task.acceptance_criteria;
+  if (planner_criteria && !criteria) metadata.rejected_criteria = planner_criteria;
+  db.prepare(`UPDATE tasks SET pm_approval_status = 'questioning', human_approval_status = 'rejected', human_review_comment = ?, human_review_date = CURRENT_TIMESTAMP,
+      acceptance_criteria = ?, pm_client_context_draft = NULL, metadata = ? WHERE id = ?`)
+    .run(comment, criteria, JSON.stringify(metadata), task.id);
 
   const agentId = req.agent && db.prepare('SELECT id FROM agents WHERE id = ?').get(req.agent.id) ? req.agent.id : null;
   db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, message) VALUES (?, ?, ?, ?, ?)`)
@@ -1040,6 +978,7 @@ router.post('/:id/reject', requirePermission('task:update'), (req, res) => {
   const fmtUpdated = fmt(updated);
   res.json(fmtUpdated);
   broadcast('task_updated', { task: fmtUpdated });
+  triggerRunner(task.id);
 });
 
 // POST /tasks/:id/archive — archive a task (human only)
@@ -1080,6 +1019,9 @@ router.post('/:id/bypass_pm', attachAgent, (req, res) => {
   const db = getDb();
   const task = db.prepare('SELECT * FROM tasks WHERE id = ?').get(req.params.id);
   if (!task) return res.status(404).json({ error: 'Task not found' });
+
+  const working = workingAgent(task, db);
+  if (working) return res.status(409).json({ error: `${working} is working on this task. Stop it first.` });
 
   db.prepare(`
     UPDATE tasks

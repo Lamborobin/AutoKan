@@ -2,6 +2,7 @@ const Anthropic = require('@anthropic-ai/sdk');
 const { AsyncLocalStorage } = require('async_hooks');
 const { ACTIONS } = require('./actions');
 const { costUsd } = require('./modelRegistry');
+const { setStep, stepOf } = require('./runs');
 
 const API_TIMEOUT_MS = 150000;
 
@@ -60,6 +61,33 @@ class CostLimitError extends Error {
   }
 }
 
+class RefusalError extends Error {
+  constructor() {
+    super('The AI declined this task for safety reasons. Rewrite the task, or let a person do it.');
+    this.isRefusal = true;
+  }
+}
+
+const MAX_RESENDS = 2;
+const RESEND_WAIT_MS = 1000;
+
+function isShortBreak(err) {
+  return err?.status >= 500 || (err instanceof Anthropic.APIConnectionError);
+}
+
+async function sendToAi(params, options = {}) {
+  for (let resends = 0; ; resends++) {
+    try {
+      return await getClient().messages.create(params, { ...options, maxRetries: 0 });
+    } catch (err) {
+      if (!isShortBreak(err) || resends >= MAX_RESENDS || options.signal?.aborted) throw err;
+      const asked = Number(err.headers?.get?.('retry-after-ms'));
+      await new Promise(resolve => setTimeout(resolve, asked > 0 ? Math.min(asked, RESEND_WAIT_MS * 10) : RESEND_WAIT_MS * 2 ** resends));
+      if (options.signal?.aborted) throw err;
+    }
+  }
+}
+
 // Every model call goes through here. The limit is checked BEFORE a call, so the
 // response already paid for is still used; the next call is the one that's refused.
 async function createMessage(params, options) {
@@ -70,8 +98,8 @@ async function createMessage(params, options) {
   // back if a later call reads it — and most runs are now a single call. Caching starts
   // from the second call, when the conversation is being re-sent.
   if (meter && meter.calls === 0) params = withoutCaching(params);
-  params = withoutUnusedActionTool(params);
-  const response = await getClient().messages.create(params, options);
+  params = withOriginalInputs(withoutUnusedActionTool(params));
+  const response = await sendToAi(params, options);
   if (meter) {
     const u = response.usage || {};
     meter.calls++;
@@ -86,6 +114,8 @@ async function createMessage(params, options) {
       .map(b => `${b.name}${b.input?.command ? `: ${b.input.command}` : b.input?.path ? `: ${b.input.path}` : ''}`.slice(0, 120));
     meter.tools.push(asked.length ? asked : ['(no tool)']);
   }
+  if (response.stop_reason === 'refusal') throw new RefusalError();
+  if (meter?.task_id) setStep(meter.task_id, stepOf((response.content || []).filter(b => b.type === 'tool_use')));
   return response;
 }
 
@@ -103,13 +133,24 @@ function withoutUnusedActionTool(params) {
 // fields people read — never in file content, where such tags can be real HTML.
 const PROSE_FIELDS = ['summary', 'reason', 'message'];
 const LEAKED_MARKUP = /<\/?(?:invoke|parameter|function_calls|summary|reason|message)\b[^>]*>/g;
+const originalInputs = new WeakMap();
 function cleanLeakedMarkup(response) {
   for (const block of response.content || []) {
     if (block.type !== 'tool_use' || !block.input) continue;
+    originalInputs.set(block, { ...block.input });
     for (const field of PROSE_FIELDS) {
       if (typeof block.input[field] === 'string') block.input[field] = block.input[field].replace(LEAKED_MARKUP, '').trim();
     }
   }
+}
+
+function withOriginalInputs(params) {
+  return {
+    ...params,
+    messages: params.messages.map(m => Array.isArray(m.content)
+      ? { ...m, content: m.content.map(b => originalInputs.has(b) ? { ...b, input: originalInputs.get(b) } : b) }
+      : m),
+  };
 }
 
 function withoutCaching(params) {
@@ -119,7 +160,7 @@ function withoutCaching(params) {
 }
 
 function stopReason(err) {
-  if (err?.isCostLimit) return err.message;
+  if (err?.isCostLimit || err?.isRefusal) return err.message;
   const detail = describeApiError(err);
   if (err?.status === 401 || err?.status === 403) return 'The AI service rejected the API key. Check the key, then start the task again.';
   if (err?.status === 429 || (err?.status && /credit balance|quota|usage limit|spend limit/i.test(detail))) return 'The AI quota or rate limit has been reached. Raise it or wait, then start the task again.';
@@ -138,10 +179,9 @@ function describeApiError(err) {
 }
 
 // Guaranteed-independent timeout for a single LLM call. The SDK's own `{ timeout }`
-// was observed not cutting off a stuck call — the SDK retries timed-out requests
-// (maxRetries defaults to 2), so a per-request timeout can run ~3x its value. Racing
-// alone isn't enough either: an abandoned promise leaves the request running (and
-// retrying) in the background, still billing tokens. So `run` receives an AbortSignal
+// was observed not cutting off a stuck call. Racing
+// alone isn't enough either: an abandoned promise leaves the request running
+// in the background, still billing tokens. So `run` receives an AbortSignal
 // that is aborted when the deadline hits — the SDK treats a user abort as final and
 // does not retry it.
 function withHardTimeout(run, ms, label) {

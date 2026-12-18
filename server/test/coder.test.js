@@ -18,7 +18,7 @@ for (const [name, step, notBuilt] of [['no build step', done, 1], ['a build that
   test(`finishes with ${name}`, async () => {
     newProject({ 'build.js': '' });
     const { task, calls, logs } = await app.run(`task_${name.replace(/\W/g, '')}`, 'perm_coding', [[step]]);
-    assert.strictEqual(task.human_action_reason, 'PR ready for review');
+    assert.strictEqual(task.column_id, 'col_verifying');
     assert.strictEqual(calls.length, 1);
     assert.strictEqual(count(logs, 'nothing was built'), notBuilt);
   });
@@ -41,7 +41,7 @@ test('a broken build goes back to the agent, and actions wait until it works', a
   newProject({ 'build.js': BROKEN });
   const fix = use('write_file', { path: 'build.js', content: '' });
   const run = await app.run('task_fixed', 'perm_coding', [[built, action], [fix], [built, action]], { agentText: 'Run _notify_all_ when done.' });
-  assert.strictEqual(run.task.human_action_reason, 'PR ready for review');
+  assert.strictEqual(run.task.column_id, 'col_verifying');
   assert.match(run.results(1)[0].output, /SyntaxError/);
   assert.strictEqual(count(run.logs, 'notify_all'), 1);
 });
@@ -68,7 +68,7 @@ test('work interrupted by an error is kept for the next run', async () => {
   const commit = use('bash', { command: 'git add -A && git commit -q -m work' });
   const { message, task } = await app.run('task_resume', 'perm_coding', [[commit], [done]], LIVE);
   assert.ok(message.includes('An earlier run on this task was interrupted'));
-  assert.strictEqual(task.human_action_reason, 'PR ready for review');
+  assert.match(task.human_action_reason, /on the branch feature\/task_resume in the project's folder/);
   assert.deepStrictEqual(siblings(), []);
   assert.ok(git('ls-tree --name-only feature/task_resume').includes('half.txt'));
   assert.ok(!fs.existsSync(path.join(PROJECT_DIR, 'half.txt')));
@@ -148,7 +148,7 @@ test('the branch starts from the newest main branch, whatever it is called', asy
   assert.ok(git('log --format=%s feature/task_trunk').includes('newest'));
 });
 
-test("the project's own branch name is followed, remembered and tested", async () => {
+test("the project's own branch name is followed and remembered", async () => {
   repoWithRemote();
   await app.run('task_named', 'perm_coding', [[bash('git branch -m bugfix/42')], [bash(commitFile)], [bash('git push -q -u origin bugfix/42')], [use('request_human', { reason: 'Which colour?' })]], live('git_push'));
   const again = await app.run('task_named', 'perm_coding', [[bash('git commit -q --allow-empty -m more && git push -q origin bugfix/42')], [done]], { fields: { allowed_effects: '["git_push"]' } });
@@ -156,8 +156,6 @@ test("the project's own branch name is followed, remembered and tested", async (
   assert.ok(again.message.includes('on branch `bugfix/42`'));
   assert.strictEqual(JSON.parse(again.task.metadata).branch, 'bugfix/42');
   assert.strictEqual(git('log -1 --format=%s origin/bugfix/42'), 'more');
-  await app.run('task_named', 'perm_coding_tester', [[use('task_complete', { passed: true, summary: '' })]]);
-  assert.ok(app.db.prepare("SELECT 1 FROM task_logs WHERE task_id = 'task_named' AND message LIKE 'Testing the code from%'").get());
 });
 
 test('shared branches are closed unless it was allowed at Start', async () => {
@@ -171,9 +169,9 @@ test('shared branches are closed unless it was allowed at Start', async () => {
 
 test('a project can work straight in its main branch when it is allowed', async () => {
   repoWithRemote();
-  const { task, system, message } = await app.run('task_direct', 'perm_coding', [[bash(commitFile)], [bash('git push -q origin HEAD:master')], [done]], live('git_push', 'git_push_shared'));
+  const { task, system, message } = await app.run('task_direct', 'perm_coding', [[bash(commitFile)], [bash('git push -q origin HEAD:master')], [done], [use('request_human', { reason: 'Stop here' })]], { ...live('git_push', 'git_push_shared'), outcomes: 2 });
   assert.ok(system && message.includes('HEAD:<branch>'));
-  assert.strictEqual(task.column_id, 'col_verifying');
+  assert.deepStrictEqual(JSON.parse(task.metadata).merged, { branch: 'master', commit: git('rev-parse origin/master') });
   assert.strictEqual(git('log -1 --format=%s origin/master'), 'work');
 });
 

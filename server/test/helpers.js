@@ -9,10 +9,13 @@ const FOLDER = `_autokan_test_${process.pid}`;
 const CLIENT_PATH = `client/${FOLDER}`;
 const PROJECT_DIR = path.join(ROOT, CLIENT_PATH);
 const DB_PATH = path.join(os.tmpdir(), `autokan-test-${process.pid}.db`);
+if (require.cache[require.resolve('../src/db')]) throw new Error('Load the test helpers before the server code, otherwise the tests use the real database.');
+process.env.DB_PATH = DB_PATH;
+
 const BOARD = 'prj_a1b2c3d4';
 const DOCUMENT_BOARD = 'prj_health01';
 const COLUMN = { perm_planning: 'col_backlog', perm_coding: 'col_inprogress', perm_producing: 'col_inprogress' };
-const OUTCOMES = "('pm_question','pm_reviewed','pr_created','document_produced','tests_passed','tests_failed','verification_passed','verification_failed','human_action_requested')";
+const OUTCOMES = "('pm_question','pm_reviewed','pr_created','document_produced','tests_passed','tests_failed','verification_passed','verification_failed','checks_failed','human_action_requested')";
 
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 const use = (name, input = {}) => ({ type: 'tool_use', id: `t${Math.random()}`, name, input });
@@ -64,17 +67,18 @@ async function start() {
       res.writeHead(status, { 'content-type': 'application/json', 'retry-after-ms': '20' });
       res.end(JSON.stringify(step.status
         ? { type: 'error', error: { type: 'mock', message: step.message || 'mock' } }
-        : { id: 'm', type: 'message', role: 'assistant', model: 'claude-sonnet-5', content: step, stop_reason: 'tool_use', usage: { input_tokens: 10, output_tokens: 5 } }));
+        : { id: 'm', type: 'message', role: 'assistant', model: 'claude-sonnet-5-5', content: step.content || step, stop_reason: step.stop_reason || 'tool_use', usage: { input_tokens: 10, output_tokens: 5 } }));
     });
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  Object.assign(process.env, { DB_PATH, ANTHROPIC_BASE_URL: `http://127.0.0.1:${server.address().port}`, ANTHROPIC_API_KEY: 'mock' });
+  Object.assign(process.env, { ANTHROPIC_BASE_URL: `http://127.0.0.1:${server.address().port}`, ANTHROPIC_API_KEY: 'mock' });
   console.log = console.warn = console.error = () => {};
 
   newProject();
   const { getDb } = require('../src/db');
   const { triggerRunner } = require('../src/services/agentRunner');
   const db = getDb();
+  if (path.resolve(db.name) !== path.resolve(DB_PATH)) throw new Error('The tests must not use the real database.');
   db.prepare('UPDATE projects SET client_path = ? WHERE id IN (?, ?)').run(CLIENT_PATH, BOARD, DOCUMENT_BOARD);
   db.prepare("INSERT INTO users (id, google_id, email, first_name, last_name) VALUES ('usr_test', 'test', 'test@example.com', 'Test', 'User')").run();
 
@@ -117,6 +121,7 @@ async function start() {
     server.close();
     db.close();
     removeFolders();
+    fs.rmSync(path.join(ROOT, 'data', 'versions', path.basename(DB_PATH, '.db')), { recursive: true, force: true });
     for (const end of ['', '-wal', '-shm']) fs.rmSync(DB_PATH + end, { force: true });
   }
 

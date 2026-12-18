@@ -7,7 +7,7 @@ const { resolveInstructionPath } = require('../src/utils/instructions');
 const { runners } = require('../src/seed/runners.json');
 
 const STOP = [{ status: 400 }];
-const CAPABILITIES = ['perm_planning', 'perm_coding', 'perm_coding_tester', 'perm_test_regression', 'perm_producing', 'perm_verifying'];
+const CAPABILITIES = ['perm_planning', 'perm_coding', 'perm_code_verifier', 'perm_test_regression', 'perm_producing', 'perm_verifying'];
 let app;
 before(async () => { app = await start(); });
 after(() => app.stop());

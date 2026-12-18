@@ -14,7 +14,7 @@ const CAPABILITY_OPTIONS = [
   { value: 'perm_producing', label: 'Producing', placeholder: 'What document should be produced?', brief: 'The brief the document producer will actually see…' },
   { value: 'perm_verifying', label: 'Verifying', placeholder: 'What should verification check for?', brief: 'The same brief is first sent to Producing to generate a real document, then Verifying checks that document against this brief…' },
   { value: 'perm_coding', label: 'Coding', placeholder: 'What change should the developer make?', brief: 'The brief the coding agent will actually see. It works inside the folder this board is linked to…' },
-  { value: 'perm_coding_tester', label: 'Test running', placeholder: 'What should the test run cover?', brief: 'The brief the test runner will actually see. It runs the automated suite in the folder this board is linked to…' },
+  { value: 'perm_code_verifier', label: 'Verifying code', placeholder: 'What should the check cover?', brief: 'The brief the Code Verifier will actually see. It builds the project in the folder this board is linked to, runs its tests and checks the requirements…' },
   { value: 'perm_test_regression', label: 'Regression testing', placeholder: 'What bug should the regression check reproduce and verify?', brief: 'The brief the regression test runner will actually see. It reproduces the reported bug and verifies the fix in the folder this board is linked to…' },
 ];
 

@@ -1,6 +1,8 @@
 import { tasksApi, columnsApi, agentsApi, agentTemplatesApi, instructionsApi, rolesApi, membersApi, teamsApi } from '../api';
 import { COLUMN } from '../constants/columns';
 
+const without = (list, item) => list.filter(x => x.id !== item.id);
+
 export const createBoardSlice = (set, get) => ({
   // ── State ─────────────────────────────────────────────────────
   columns: [],
@@ -57,6 +59,13 @@ export const createBoardSlice = (set, get) => ({
     return task;
   },
 
+  async refreshTasks() {
+    const { currentProjectId } = get();
+    const tasks = await tasksApi.list(currentProjectId ? { project_id: currentProjectId } : {});
+    if (get().currentProjectId !== currentProjectId) return;
+    set(s => ({ tasks, selectedTask: tasks.find(t => t.id === s.selectedTask?.id) || s.selectedTask }));
+  },
+
   // Merge a list of full task objects into the board, adding any that are new.
   // Used when an action returns tasks the acting client should see immediately
   // without waiting on the SSE echo (e.g. a task split creating draft tasks).
@@ -107,6 +116,15 @@ export const createBoardSlice = (set, get) => ({
     return updated;
   },
 
+  async verifyAgain(id) {
+    const updated = await tasksApi.verifyAgain(id);
+    set(s => ({
+      tasks: s.tasks.map(t => t.id === id ? updated : t),
+      selectedTask: s.selectedTask?.id === id ? updated : s.selectedTask,
+    }));
+    return updated;
+  },
+
   async toggleChecklistItem(id, index) {
     const updated = await tasksApi.toggleChecklistItem(id, index);
     set(s => ({ tasks: s.tasks.map(t => t.id === id ? updated : t) }));
@@ -146,7 +164,7 @@ export const createBoardSlice = (set, get) => ({
   async createAgent(data) {
     const { currentProjectId } = get();
     const agent = await agentsApi.create({ ...data, project_id: currentProjectId });
-    set(s => ({ agents: [...s.agents, agent] }));
+    set(s => ({ agents: [...without(s.agents, agent), agent] }));
     return agent;
   },
 
@@ -181,7 +199,7 @@ export const createBoardSlice = (set, get) => ({
     const { currentProjectId } = get();
     const col = await columnsApi.create({ ...data, project_id: currentProjectId });
     const roles = await rolesApi.list();
-    set(s => ({ columns: [...s.columns, col], roles }));
+    set(s => ({ columns: [...without(s.columns, col), col], roles }));
   },
 
   async updateColumn(id, data) {
@@ -222,7 +240,7 @@ export const createBoardSlice = (set, get) => ({
   // ── Agent Templates ───────────────────────────────────────────
   async createTemplate(data) {
     const tpl = await agentTemplatesApi.create(data);
-    set(s => ({ agentTemplates: [tpl, ...s.agentTemplates] }));
+    set(s => ({ agentTemplates: [tpl, ...without(s.agentTemplates, tpl)] }));
     return tpl;
   },
 
@@ -260,7 +278,7 @@ export const createBoardSlice = (set, get) => ({
     const tpl = res.template ?? res;
     const updatedAgent = res.agent;
     set(s => ({
-      agentTemplates: [tpl, ...s.agentTemplates],
+      agentTemplates: [tpl, ...without(s.agentTemplates, tpl)],
       agents: updatedAgent
         ? s.agents.map(a => a.id === updatedAgent.id ? updatedAgent : a)
         : s.agents,

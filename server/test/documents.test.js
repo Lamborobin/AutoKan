@@ -28,19 +28,17 @@ test('the producer cannot write or read outside its board', async () => {
 
 test('a rejected document goes back with the remarks, and the new version is checked', async () => {
   newProject();
-  await app.run('task_loop', 'perm_producing', [[write('v1.md', LONG)], finish('v1.md')]);
-  const { calls, task } = await app.run('task_loop', 'perm_verifying', [verdict(false), [write('v2.md', 'VERSION TWO')], finish('v2.md')], { outcomes: 2 });
-  const [toVerifier, toProducer] = calls.map(call => call.messages[0].content);
+  const { calls, task } = await app.run('task_loop', 'perm_producing', [
+    [write('v1.md', LONG)], finish('v1.md'), verdict(false), [write('v2.md', 'VERSION TWO')], finish('v2.md'), verdict(true),
+  ], { outcomes: 4, fields: { metadata: '{}' } });
+  const [toVerifier, toProducer, last] = [2, 3, 5].map(call => calls[call].messages[0].content);
   assert.ok(toVerifier.includes(LONG));
   assert.ok(toProducer.includes('A section is missing.\n- Not met: Approval section'));
   assert.ok(!toProducer.includes('Not met: Steps numbered'));
   assert.ok(toProducer.includes(LONG));
-  assert.strictEqual(task.human_action_reason, 'Document ready for review');
-
-  const second = await app.run('task_loop', 'perm_verifying', [verdict(true)]);
-  assert.ok(second.message.includes('VERSION TWO') && !second.message.includes('VERSION ONE'));
-  assert.strictEqual(second.task.column_id, 'col_done');
-  assert.strictEqual(JSON.parse(second.task.metadata).verified_document_path, `${DOCS}v2.md`);
+  assert.ok(last.includes('VERSION TWO') && !last.includes('VERSION ONE'));
+  assert.strictEqual(task.column_id, 'col_done');
+  assert.strictEqual(JSON.parse(task.metadata).verified_document_path, `${DOCS}v2.md`);
 });
 
 test('the verifier searches when the document is unknown, and reads all of it', async () => {

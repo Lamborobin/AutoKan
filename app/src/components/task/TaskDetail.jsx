@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
-import { X, Trash2, ArrowRight, Clock, Tag, Activity, Lock, Unlock, Archive, Plus, CheckCircle2, Circle, Pencil, Check, RotateCcw, FileText, Download, Play, Loader2 } from 'lucide-react';
+import { X, Trash2, ArrowRight, Clock, Tag, Activity, Lock, Unlock, Archive, Plus, CheckCircle2, Circle, Pencil, Check, RotateCcw, FileText, Download, Loader2 } from 'lucide-react';
 import { formatDistanceToNow } from 'date-fns';
 import { useStore } from '../../store';
 import { tasksApi } from '../../api';
@@ -8,10 +8,14 @@ import { AssigneeSelect } from '../shared/Assignee';
 import StopRunButton from '../shared/StopRunButton';
 import DocumentViewerModal from '../shared/DocumentViewerModal';
 import TaskComments from './TaskComments';
+import VerifyResult from './VerifyResult';
 import { PRIORITIES, COMPLEXITIES, PRIORITY_COLORS, PM_STATUS, HUMAN_STATUS, LOG_ACTION } from '../../constants/tasks';
 import { COLUMN } from '../../constants/columns';
 import { getChecklistProgress } from '../../utils/checklist';
-import { effectLabel } from '../../constants/effects';
+import StartPanel from './StartPanel';
+
+const wasApproved = logs => logs.some(l => l.action === LOG_ACTION.PR_APPROVED);
+const isPrSettled = (task, logs) => (task.metadata?.pr ? task.metadata.pr.status !== 'open' : wasApproved(logs));
 
 export default function TaskDetail() {
   const { selectedTask, setSelectedTask, setShowNewTask, columns, agents, moveTask, deleteTask, updateTask, archiveTask, bypassPm, toggleChecklistItem, setEditingAgent, currentProjectId, projects } = useStore();
@@ -23,7 +27,6 @@ export default function TaskDetail() {
   // Start panel — which effects this task's agent may perform on the coming run.
   // null until loaded; { capability, available, selected, runnable } once fetched.
   const [startOptions, setStartOptions] = useState(null);
-  const [startSelection, setStartSelection] = useState([]);
   const [starting, setStarting] = useState(false);
   const [startError, setStartError] = useState(null);
 
@@ -44,7 +47,7 @@ export default function TaskDetail() {
   const [showPlanningHistory, setShowPlanningHistory] = useState(false);
 
   // Interaction state
-  const [approvingHuman, setApprovingHuman] = useState(false);
+  const [signOff, setSignOff] = useState(null);
   const [approvalComment, setApprovalComment] = useState('');
   const [answerText, setAnswerText] = useState('');
   const [agentThinking, setAgentThinking] = useState(false);
@@ -52,6 +55,7 @@ export default function TaskDetail() {
   const [confirmArchive, setConfirmArchive] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [approvingPr, setApprovingPr] = useState(false);
+  const [prError, setPrError] = useState('');
   const [checkingPr, setCheckingPr] = useState(false);
   const [syncingGithub, setSyncingGithub] = useState(false);
   const [githubSyncedAt, setGithubSyncedAt] = useState(null);
@@ -69,6 +73,7 @@ export default function TaskDetail() {
     // load arrives — this guarantees checkingPr=true is set before first render
     setTask(null);
     setCheckingPr(false);
+    setPrError('');
     setAgentThinking(false);
     setConfirmBypass(false);
     setConfirmArchive(false);
@@ -82,7 +87,7 @@ export default function TaskDetail() {
       const t = await tasksApi.get(selectedTask.id);
       if (cancelled) return;
 
-      const alreadyApproved = (t.logs || []).some(l => l.action === LOG_ACTION.PR_APPROVED);
+      const alreadyApproved = isPrSettled(t, t.logs || []);
       const needsPrCheck = t.column_id === COLUMN.HUMAN_ACTION && !!t.pr_url && !alreadyApproved;
 
       // Set task + checkingPr together so PR panel always first renders with spinner
@@ -97,11 +102,10 @@ export default function TaskDetail() {
       // panel is populated before the human touches anything.
       if (t.assigned_agent_id) {
         tasksApi.startOptions(t.id)
-          .then(opts => { if (!cancelled) { setStartOptions(opts); setStartSelection(opts.selected || []); } })
+          .then(opts => { if (!cancelled) setStartOptions(opts); })
           .catch(() => { if (!cancelled) setStartOptions(null); });
       } else {
         setStartOptions(null);
-        setStartSelection([]);
       }
 
       const pmIsProcessing =
@@ -145,6 +149,10 @@ export default function TaskDetail() {
 
   const isRunning = !!selectedTask?.is_running;
   const wasRunning = useRef(false);
+  const bodyRef = useRef(null);
+  useEffect(() => {
+    setTask(t => (t && t.id === selectedTask?.id ? { ...t, ...selectedTask } : t));
+  }, [selectedTask]);
   useEffect(() => {
     const ended = wasRunning.current === selectedTask?.id && !isRunning;
     wasRunning.current = isRunning ? selectedTask.id : false;
@@ -157,6 +165,7 @@ export default function TaskDetail() {
       setLogs(fresh.logs || []);
       setAgentThinking(false);
       loadStartOptions(fresh.assigned_agent_id);
+      bodyRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
     })().catch(() => {});
     return () => { cancelled = true; };
   }, [isRunning, selectedTask?.id]);
@@ -210,13 +219,16 @@ export default function TaskDetail() {
 
   const tags = Array.isArray(task.tags) ? task.tags : [];
   const isLocked = task.is_locked;
+  const showStart = startOptions?.runnable && !isLocked && !isRunning;
+  const showPrPanel = !!task.pr_url && task.column_id === COLUMN.HUMAN_ACTION && !isPrSettled(task, logs);
+  const prWasMerged = task.metadata?.pr ? task.metadata.pr.status === 'merged' : wasApproved(logs);
   const checklist = Array.isArray(task.pm_checklist) ? task.pm_checklist : [];
   const isPmPlanning = !!task.pm_approval_status;
   const hasPendingQuestion = !!task.pm_pending_question;
 
   // Build conversation thread — exclude the latest pm_question when it's pending
   // (it's already shown as the active prompt in the answer input section below)
-  const rawConversationLogs = logs.filter(l => [LOG_ACTION.PM_QUESTION, LOG_ACTION.HUMAN_ANSWER, LOG_ACTION.PM_REVIEWED].includes(l.action));
+  const rawConversationLogs = logs.filter(l => [LOG_ACTION.PM_QUESTION, LOG_ACTION.HUMAN_ANSWER, LOG_ACTION.PM_REVIEWED, LOG_ACTION.HUMAN_REJECTED].includes(l.action));
   const conversationLogs = hasPendingQuestion
     ? rawConversationLogs.slice(0, -1)
     : rawConversationLogs;
@@ -275,10 +287,10 @@ export default function TaskDetail() {
     setTask(t => ({ ...t, pm_checklist: nextChecklist }));
 
     const updated = await toggleChecklistItem(task.id, index);
-    setTask(t => ({ ...t, pm_checklist: updated.pm_checklist || nextChecklist }));
+    setTask(t => ({ ...t, pm_checklist: updated.pm_checklist || nextChecklist, pm_pending_question: updated.pm_pending_question }));
 
-    // PM will re-evaluate — start polling
-    if (task.pm_approval_status && task.pm_approval_status !== PM_STATUS.APPROVED && !hasPendingQuestion) {
+    // The Planner runs again once every item is ticked — start polling
+    if (task.pm_approval_status && !updated.pm_pending_question && nextChecklist.every(item => item.resolved)) {
       setAgentThinking(true);
     }
   }
@@ -391,24 +403,32 @@ export default function TaskDetail() {
     // (or a lucky SSE echo) refreshed it, even though the modal itself was correct.
     useStore.getState().upsertTasks([withLockCleared]);
     setApprovalComment('');
-    setApprovingHuman(false);
+    setSignOff(null);
   }
 
   async function handleReject() {
-    if (!approvalComment.trim()) { alert('Please provide a reason for rejection'); return; }
+    if (!approvalComment.trim()) return;
     const updated = await tasksApi.reject(task.id, { comment: approvalComment });
     setTask(updated);
     useStore.getState().upsertTasks([updated]);
+    setLogs(prev => [...prev, {
+      id: `temp-${Date.now()}`, action: LOG_ACTION.HUMAN_REJECTED, message: approvalComment,
+      created_at: new Date().toISOString().replace('T', ' ').replace('Z', ''), agent_name: 'You',
+    }]);
+    setAgentThinking(true);
     setApprovalComment('');
-    setApprovingHuman(false);
+    setSignOff(null);
   }
 
   async function handleApprovePr() {
     setApprovingPr(true);
+    setPrError('');
     try {
       const updated = await tasksApi.approvePr(task.id);
       setTask(updated);
       useStore.getState().upsertTasks([updated]);
+    } catch (err) {
+      setPrError(err.response?.data?.error || 'Could not check the pull request');
     } finally {
       setApprovingPr(false);
     }
@@ -445,25 +465,19 @@ export default function TaskDetail() {
 
   async function loadStartOptions(agentId) {
     setStartError(null);
-    if (!agentId) { setStartOptions(null); setStartSelection([]); return; }
+    if (!agentId) { setStartOptions(null); return; }
     try {
-      const opts = await tasksApi.startOptions(task.id);
-      setStartOptions(opts);
-      setStartSelection(opts.selected || []);
+      setStartOptions(await tasksApi.startOptions(task.id));
     } catch {
       setStartOptions(null);
     }
   }
 
-  function toggleStartEffect(effectId) {
-    setStartSelection(sel => sel.includes(effectId) ? sel.filter(e => e !== effectId) : [...sel, effectId]);
-  }
-
-  async function handleStartTask() {
+  async function handleStartTask(choices) {
     setStarting(true);
     setStartError(null);
     try {
-      const updated = await tasksApi.start(task.id, { allowed_effects: startSelection });
+      const updated = await tasksApi.start(task.id, choices);
       setTask(updated);
       useStore.getState().upsertTasks([updated]);
     } catch (err) {
@@ -590,19 +604,22 @@ export default function TaskDetail() {
           </div>
         </div>
 
-        {/* Scrollable body */}
-        <div className="flex-1 overflow-y-auto">
-          <div className="p-5 space-y-5">
+        {isRunning && (
+          <div role="status" className="flex shrink-0 items-center justify-between gap-3 border-b border-border bg-surface-2 px-5 py-3">
+            <span className="flex items-center gap-2 text-sm text-gray-300">
+              <Loader2 size={14} className="animate-spin shrink-0" />
+              <span>
+                {agents.find(a => a.id === selectedTask.assigned_agent_id)?.name || 'An agent'} is working on this task
+                {selectedTask.running_step && <span className="block text-sm text-gray-500">{selectedTask.running_step}…</span>}
+              </span>
+            </span>
+            <StopRunButton taskId={task.id} />
+          </div>
+        )}
 
-            {isRunning && (
-              <div className="flex items-center justify-between gap-3 px-3 py-2 bg-surface-2 border border-border rounded-xl">
-                <span className="flex items-center gap-2 text-sm text-gray-300">
-                  <Loader2 size={14} className="animate-spin shrink-0" />
-                  {agents.find(a => a.id === selectedTask.assigned_agent_id)?.name || 'An agent'} is working on this task
-                </span>
-                <StopRunButton taskId={task.id} />
-              </div>
-            )}
+        {/* Scrollable body */}
+        <div ref={bodyRef} className="flex-1 overflow-y-auto">
+          <div className="p-5 space-y-5">
 
             {/* Lock banner */}
             {isLocked && (
@@ -616,7 +633,7 @@ export default function TaskDetail() {
             )}
 
             {/* PR Review panel — only when PR hasn't been approved yet */}
-            {task.pr_url && task.column_id === COLUMN.HUMAN_ACTION && !logs.some(l => l.action === LOG_ACTION.PR_APPROVED) && (
+            {showPrPanel && (
               <div className="rounded-xl border border-blue-500/25 bg-blue-500/5 overflow-hidden">
                 <div className="flex items-center gap-2 px-4 py-2.5 border-b border-blue-500/15">
                   <div className={`w-1.5 h-1.5 rounded-full ${checkingPr ? 'bg-blue-400/50 animate-pulse' : 'bg-blue-400'}`} />
@@ -641,14 +658,15 @@ export default function TaskDetail() {
                     </div>
                   ) : (
                     <>
-                      <p className="text-sm text-gray-500">Review the PR, then click below to move this task to Verifying.</p>
+                      <p className="text-sm text-gray-500">Review and merge the PR. The task then goes to Verifying by itself, within a minute. Click below to check at once.</p>
                       <button
                         onClick={handleApprovePr}
                         disabled={approvingPr}
                         className="w-full py-2 text-sm font-medium bg-blue-600/20 text-blue-300 rounded-lg hover:bg-blue-600/30 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
                       >
-                        {approvingPr ? 'Moving…' : 'PR Reviewed — Send to Verifying'}
+                        {approvingPr ? 'Checking…' : 'The PR is merged'}
                       </button>
+                      {prError && <p className="text-sm text-red-400">{prError}</p>}
                     </>
                   )}
                 </div>
@@ -656,7 +674,7 @@ export default function TaskDetail() {
             )}
 
             {/* Merged PR notice — shown when PR was already approved and task is back in Human Action */}
-            {task.pr_url && task.column_id === COLUMN.HUMAN_ACTION && logs.some(l => l.action === LOG_ACTION.PR_APPROVED) && (
+            {task.pr_url && task.column_id === COLUMN.HUMAN_ACTION && prWasMerged && (
               <div className="flex items-center gap-2.5 px-3 py-2 rounded-lg bg-gray-500/5 border border-gray-500/15">
                 <svg className="w-3.5 h-3.5 text-gray-500 shrink-0" fill="currentColor" viewBox="0 0 16 16">
                   <path d="M5 3.25a.75.75 0 11-1.5 0 .75.75 0 011.5 0zm0 2.122a2.25 2.25 0 10-1.5 0v.878A2.25 2.25 0 005.75 8.5h1.5v2.128a2.251 2.251 0 101.5 0V8.5h1.5a2.25 2.25 0 002.25-2.25v-.878a2.25 2.25 0 10-1.5 0v.878a.75.75 0 01-.75.75h-4.5A.75.75 0 015 6.25v-.878zm3.75 7.378a.75.75 0 11-1.5 0 .75.75 0 011.5 0zm3-8.75a.75.75 0 11-1.5 0 .75.75 0 011.5 0z"/>
@@ -694,8 +712,10 @@ export default function TaskDetail() {
               );
             })()}
 
+            <VerifyResult task={task} />
+
             {/* Human action notice (non-PR blocks) */}
-            {task.requires_human_action === 1 && !task.pr_url && (
+            {task.requires_human_action === 1 && (!showPrPanel || task.human_action_reason !== 'PR ready for review') && (
               <div className="bg-amber-500/10 border border-amber-500/20 rounded-lg p-3">
                 <p className="text-sm font-medium text-amber-400 mb-1">Human Action Required</p>
                 <p className="text-sm text-amber-300/70">{task.human_action_reason}</p>
@@ -805,8 +825,8 @@ export default function TaskDetail() {
                       {checklist.map((item, i) => (
                         <button
                           key={i}
-                          onClick={() => !pmDone && handleChecklistToggle(i)}
-                          disabled={pmDone}
+                          onClick={() => handleChecklistToggle(i)}
+                          disabled={pmDone || agentThinking || task.is_running}
                           className={`w-full flex items-start gap-2 text-left rounded-lg px-2 py-1.5 transition-colors group ${
                             pmDone ? 'cursor-default' :
                             item.resolved ? 'hover:bg-green-500/5 cursor-pointer' : 'hover:bg-surface-3 cursor-pointer'
@@ -1025,34 +1045,52 @@ export default function TaskDetail() {
                 {/* PM satisfied — human sign-off */}
                 {pmDone && task.human_approval_status !== HUMAN_STATUS.APPROVED && (
                   <div className="border-t border-surface-3 p-4 space-y-2.5">
-                    <p className="text-sm text-green-400 font-medium">Planning agent satisfied — review the requirements and approve</p>
+                    <p className="text-sm text-green-400 font-medium">Planning agent satisfied — approve the plan or ask for changes</p>
                     {task.pm_review_comment && (
                       <div className="bg-surface-2 rounded-lg p-3">
                         <p className="text-xs text-gray-600 font-medium uppercase tracking-wide mb-1.5">Requirements</p>
                         <MarkdownText text={task.pm_review_comment} className="text-sm text-gray-300 leading-relaxed" />
+                        {task.acceptance_criteria && (
+                          <>
+                            <p className="mt-3 mb-1.5 text-sm font-medium text-gray-300">The work is checked against</p>
+                            <MarkdownText text={task.acceptance_criteria} className="text-sm text-gray-300 leading-relaxed" />
+                          </>
+                        )}
                       </div>
                     )}
-                    {!approvingHuman ? (
+                    {!signOff ? (
+                      <div className="flex gap-2">
                       <button
-                        onClick={() => setApprovingHuman(true)}
+                        onClick={() => setSignOff('approve')}
                         disabled={!!(task.pm_client_context_draft && !clientContextSkipped)}
                         title={task.pm_client_context_draft && !clientContextSkipped ? 'Save or skip the knowledge notes above first' : undefined}
-                        className="w-full py-2 text-sm font-medium bg-green-600/20 text-green-300 rounded-lg hover:bg-green-600/30 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                        className="flex-1 py-2 text-sm font-medium bg-green-600/20 text-green-300 rounded-lg hover:bg-green-600/30 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
                       >
                         Approve &amp; unlock In Progress
                       </button>
+                      <button
+                        onClick={() => setSignOff('reject')}
+                        className="flex-1 py-2 text-sm font-medium bg-surface-3 text-gray-300 border border-border rounded-lg hover:text-gray-100 transition-colors"
+                      >
+                        Ask for changes
+                      </button>
+                      </div>
                     ) : (
                       <div className="space-y-2">
                         <textarea
                           value={approvalComment}
                           onChange={e => setApprovalComment(e.target.value)}
-                          placeholder="Optional comment…"
+                          placeholder={signOff === 'reject' ? 'What should change in the plan?' : 'Optional comment…'}
                           className="w-full text-sm p-2.5 bg-surface-3 border border-surface-4 rounded-lg text-gray-300 placeholder-gray-600 resize-none focus:outline-none focus:border-accent"
                           rows="2"
                         />
                         <div className="flex gap-2">
-                          <button onClick={handleApprove} className="flex-1 py-2 text-sm font-medium bg-green-600 text-white rounded-lg hover:bg-green-700 transition-colors">Approve</button>
-                          <button onClick={() => { setApprovingHuman(false); setApprovalComment(''); }} className="px-3 py-2 text-sm text-gray-500 hover:text-gray-100 transition-colors">Cancel</button>
+                          {signOff === 'reject' ? (
+                            <button onClick={handleReject} disabled={!approvalComment.trim()} className="flex-1 py-2 text-sm font-medium bg-accent text-white rounded-lg hover:bg-accent/80 disabled:opacity-40 disabled:cursor-not-allowed transition-colors">Send to the Planner</button>
+                          ) : (
+                            <button onClick={handleApprove} className="flex-1 py-2 text-sm font-medium bg-green-600 text-white rounded-lg hover:bg-green-700 transition-colors">Approve</button>
+                          )}
+                          <button onClick={() => { setSignOff(null); setApprovalComment(''); }} className="px-3 py-2 text-sm text-gray-500 hover:text-gray-100 transition-colors">Cancel</button>
                         </div>
                       </div>
                     )}
@@ -1121,18 +1159,18 @@ export default function TaskDetail() {
             </div>
 
             {/* Progress */}
-            {task.progress > 0 && (
+            {isRunning && selectedTask.progress > 0 && (
               <div className="bg-surface-2 rounded-lg p-2.5">
                 <div className="flex justify-between items-center mb-2">
                   <p className="text-sm text-gray-600 font-medium">Progress</p>
-                  <span className="text-sm text-gray-400">{task.progress}%</span>
+                  <span className="text-sm text-gray-400">{selectedTask.progress}%</span>
                 </div>
                 <div className="h-1.5 bg-surface-4 rounded-full overflow-hidden">
                   <div
                     className="h-full rounded-full transition-all duration-500"
                     style={{
-                      width: `${task.progress}%`,
-                      background: task.progress === 100
+                      width: `${selectedTask.progress}%`,
+                      background: selectedTask.progress === 100
                         ? 'linear-gradient(90deg, #10b981, #34d399)'
                         : 'linear-gradient(90deg, #7c6af7, #a78bfa)'
                     }}
@@ -1221,7 +1259,7 @@ export default function TaskDetail() {
                   </select>
                 </div>
 
-                {showAutoComplete && (
+                {showAutoComplete && !(showStart && startOptions.git) && (
                   <div
                     className="flex items-center justify-between bg-surface-2 rounded-lg px-3 py-2.5 cursor-pointer hover:bg-surface-3/60 transition-colors"
                     onClick={() => {
@@ -1233,7 +1271,7 @@ export default function TaskDetail() {
                     <div>
                       <p className="text-sm font-medium text-gray-300">Auto-complete</p>
                       <p className="text-xs text-gray-600 mt-0.5">
-                        {task.auto_complete ? 'PR will be merged automatically → Verifying' : 'PR sent to Human Action for your review'}
+                        {task.auto_complete ? 'PR is merged when its checks pass → Verifying' : 'PR sent to Human Action for your review'}
                       </p>
                     </div>
                     <div className={`w-8 h-4.5 rounded-full transition-colors relative shrink-0 ml-3 ${task.auto_complete ? 'bg-accent' : 'bg-surface-4'}`}
@@ -1290,62 +1328,16 @@ export default function TaskDetail() {
                 own (Planning excepted, which is a conversation the human is already
                 in). Everything else waits here so the effects a run may perform can
                 be reviewed before it spends anything or touches a repo. */}
-            {startOptions?.runnable && !isLocked && !isRunning && (
-              <div className="rounded-lg border border-border bg-surface-2 p-3 space-y-3">
-                <div>
-                  <div className="text-sm font-medium text-gray-500">Actions this run may perform</div>
-                  <p className="mt-0.5 text-xs text-gray-400">
-                    Anything not listed here is recorded in the task log instead of performed.
-                  </p>
-                </div>
-
-                {/* Chips for what's enabled + a select to add more. A checklist of
-                    every possible action does not survive a registry with dozens of
-                    entries; this stays the same height whether there are 4 or 100. */}
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {startSelection.length === 0 && (
-                    <span className="text-xs text-gray-500">Nothing enabled — every action will be recorded.</span>
-                  )}
-                  {startSelection.map(effectId => (
-                    <span key={effectId}
-                      className="inline-flex items-center gap-1 rounded-lg bg-surface-3 border border-border px-2 py-1 text-xs text-gray-200">
-                      {effectLabel(effectId)}
-                      <button
-                        type="button"
-                        onClick={() => toggleStartEffect(effectId)}
-                        aria-label={`Remove ${effectLabel(effectId)}`}
-                        className="text-gray-500 hover:text-gray-200 focus:outline-none focus:ring-2 focus:ring-accent rounded transition-colors"
-                      >
-                        <X size={11} />
-                      </button>
-                    </span>
-                  ))}
-                </div>
-
-                {startOptions.available.some(e => !startSelection.includes(e)) && (
-                  <select
-                    value=""
-                    onChange={e => { if (e.target.value) toggleStartEffect(e.target.value); }}
-                    className="w-full bg-surface-3 border border-border rounded-lg px-2 py-1.5 text-xs text-gray-300 focus:outline-none focus:border-accent focus:ring-2 focus:ring-accent transition-colors"
-                  >
-                    <option value="">+ Allow another action…</option>
-                    {startOptions.available.filter(e => !startSelection.includes(e)).map(effectId => (
-                      <option key={effectId} value={effectId}>{effectLabel(effectId)}</option>
-                    ))}
-                  </select>
-                )}
-
-                {startError && <p className="text-xs text-amber-400">{startError}</p>}
-
-                <button
-                  onClick={handleStartTask}
-                  disabled={starting}
-                  className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-accent px-3 py-2 text-sm font-medium text-white hover:bg-accent/80 focus:outline-none focus:ring-2 focus:ring-accent disabled:cursor-not-allowed disabled:opacity-40 transition-colors"
-                >
-                  <Play size={13} />
-                  {starting ? 'Starting…' : 'Start task'}
-                </button>
-              </div>
+            {showStart && (
+              <StartPanel
+                key={`${task.assigned_agent_id}-${startOptions.capability}`}
+                agentName={agents.find(a => a.id === task.assigned_agent_id)?.name}
+                options={startOptions}
+                autoComplete={!!task.auto_complete}
+                starting={starting}
+                error={startError}
+                onStart={handleStartTask}
+              />
             )}
 
             {/* Unsaved changes prompt — shown when user tries to open agent editor */}
@@ -1430,8 +1422,8 @@ export default function TaskDetail() {
                       case LOG_ACTION.UPDATED:                return 'Task updated';
                       case LOG_ACTION.DEVELOPER_ASSIGNED:     return 'Developer assigned';
                       case LOG_ACTION.BRANCH_CREATED:         return log.message || 'Branch created';
-                      case 'pr_created':                      return 'PR created — awaiting review';
-                      case LOG_ACTION.PR_APPROVED:            return 'PR approved, moved to Verifying';
+                      case 'pr_created':                      return log.message || 'The code is finished';
+                      case LOG_ACTION.PR_APPROVED:            return 'The PR is merged';
                       case LOG_ACTION.HUMAN_ACTION_REQUESTED: return 'Human action required';
                       case LOG_ACTION.GITHUB_COMMENT:         return log.message || 'GitHub: new comment on the PR';
                       case LOG_ACTION.GITHUB_CI:              return log.message || 'GitHub CI result';

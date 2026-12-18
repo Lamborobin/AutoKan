@@ -86,8 +86,9 @@ export default function App() {
   // SSE — real-time push updates from server (replaces polling)
   useEffect(() => {
     if (!user) return;
-    const { applySSEEvent, load } = useStore.getState();
+    const { applySSEEvent, refreshTasks } = useStore.getState();
     let es;
+    let lostConnection = false;
     let reconnectTimer;
 
     function connect() {
@@ -102,7 +103,12 @@ export default function App() {
         es.addEventListener(evt, handle)
       );
 
+      es.onopen = () => {
+        if (lostConnection) refreshTasks().catch(() => {});
+        lostConnection = false;
+      };
       es.onerror = () => {
+        lostConnection = true;
         es.close();
         reconnectTimer = setTimeout(connect, 3000);
       };

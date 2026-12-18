@@ -4,7 +4,7 @@ const { start, use, newProject } = require('./helpers');
 
 const FAILURES = {
   key: [{ status: 401 }, /rejected the API key/, 1],
-  rate: [{ status: 429 }, /quota or rate limit/, 3],
+  rate: [{ status: 429 }, /quota or rate limit/, 1],
   credit: [{ status: 400, message: 'Your credit balance is too low' }, /quota or rate limit/, 1],
   down: [{ status: 500 }, /down or overloaded/, 3],
   other: [{ status: 400, message: 'mock bad request' }, /mock bad request/, 1],
@@ -17,7 +17,7 @@ before(async () => {
 });
 after(() => app.stop());
 
-for (const capability of ['perm_planning', 'perm_coding', 'perm_coding_tester', 'perm_test_regression', 'perm_producing', 'perm_verifying']) {
+for (const capability of ['perm_planning', 'perm_coding', 'perm_code_verifier', 'perm_test_regression', 'perm_producing', 'perm_verifying']) {
   for (const name of capability === 'perm_planning' ? Object.keys(FAILURES) : ['credit', 'down']) {
     test(`${capability}: ${name} goes to Human Action`, async () => {
       const [step, reason, requests] = FAILURES[name];
