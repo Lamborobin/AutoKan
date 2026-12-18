@@ -57,7 +57,7 @@ AutoKan/
 ├── client/            # Live client repos — one subfolder per connected board (gitignored, local only)
 ├── client-templates/  # Tracked example client folders — copy into client/ to try the demo (see below)
 ├── docs/            # System Behavior — the one file the AI Context panel exposes to admins
-├── dev/             # Technical reference for contributors — architecture, design, decisions
+├── dev/             # Technical reference for contributors — architecture, design, roles
 ├── instructions/    # Instruction files scoped by subscription and board
 ├── server/          # Node.js + Express + SQLite API (port 3001), database in server/data/
 │   └── src/
