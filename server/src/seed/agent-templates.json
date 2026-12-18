@@ -72,6 +72,20 @@
       "role_ids": ["perm_code_verifier", "role_access_verifying"]
     },
     {
+      "id": "tpl_qa",
+      "agent_id": "agent_qa",
+      "name": "QA Tester",
+      "role": "tester",
+      "model": "claude-opus-5-5",
+      "thinking": "disabled",
+      "color": "#0ea5e9",
+      "description": "Uses the running app in a test environment the way a person would, and checks that the task works and looks right.",
+      "template_system_prompt": null,
+      "personality_file": "instructions/qa-tester.md",
+      "permissions": ["task:read", "task:move", "task:update:status", "task:update:progress", "task:log", "task:request_human"],
+      "role_ids": ["perm_qa_tester", "role_access_verifying"]
+    },
+    {
       "id": "tpl_test_regression",
       "agent_id": "agent_test_regression",
       "name": "Regression Tester",

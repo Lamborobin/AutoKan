@@ -132,7 +132,23 @@ function sendBack(db, task, agent, { countAs, action, feedback, what = 'Not appr
   handOver(db, task, worker, 'Task sent back to you', `"${task.title}" — ${feedback.summary}`);
 }
 
+function testerInApp(db, task, agent, kind) {
+  const capability = capabilityThat('tests_in_app', kind);
+  if (!capability || isBenchmark(db, task) || (agent && getAgentCapability(agent) === capability)) return null;
+  const tester = findAgentWithCapability(db, task.project_id, capability);
+  return tester && { agent_id: tester.id, user_id: null, allowed_effects: readTask(db, task.id).allowed_effects, name: tester.name };
+}
+
 function approveWork(db, task, agent, kind, { action, message }) {
+  const tester = testerInApp(db, task, agent, kind);
+  if (tester) {
+    patchMetadata(db, task.id, { verify_feedback: undefined });
+    addLog(db, task.id, agent?.id, action, message);
+    moveTo(db, task, 'col_verifying', { agentId: agent?.id, owner: tester });
+    addLog(db, task.id, agent?.id, 'note', `Waiting for ${tester.name}. Press Start when the right version is in the test environment.`);
+    broadcastTask(db, task.id);
+    return;
+  }
   patchMetadata(db, task.id, { verify_feedback: undefined, attempts: undefined });
   db.prepare('UPDATE tasks SET progress = 100 WHERE id = ?').run(task.id);
   addLog(db, task.id, agent?.id, action, message);
@@ -151,4 +167,4 @@ function feedbackText(feedback) {
   return ['## The last version was not approved', feedback.summary, ...(feedback.failed || []).map(item => `- Not met: ${item}`), ...(feedback.files?.length ? [`Files changed for this task so far: ${feedback.files.join(', ')}`] : [])].join('\n');
 }
 
-module.exports = { MAX_ATTEMPTS, KINDS, REVIEW, APPROVE, metadataOf, patchMetadata, addLog, parseFlowSettings, sendToHumanAction, sendToVerifying, sendBack, approveWork, feedbackText };
+module.exports = { MAX_ATTEMPTS, KINDS, REVIEW, APPROVE, metadataOf, patchMetadata, addLog, moveTo, parseFlowSettings, sendToHumanAction, sendToVerifying, sendBack, approveWork, feedbackText };

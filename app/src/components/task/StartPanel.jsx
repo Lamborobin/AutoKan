@@ -85,6 +85,9 @@ export default function StartPanel({ agentName, options, autoComplete, starting,
         </fieldset>
       )}
       {WITHOUT_CHOICE[options.git] && <p className="text-sm text-gray-400">{WITHOUT_CHOICE[options.git]}</p>}
+      {options.capability === 'perm_qa_tester' && (options.environment
+        ? <p className="text-sm text-gray-400">Tests the app at {options.environment.url}{options.environment.login === 'person' ? '. A browser window opens for you to log in first.' : '.'} Start when the right version is there.</p>
+        : <p className="text-sm text-amber-300">This board has no test environment. Add one under Connections in the board settings first.</p>)}
 
       {others.length > 0 && (
         <fieldset className="space-y-2">

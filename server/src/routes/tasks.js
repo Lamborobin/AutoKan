@@ -14,6 +14,8 @@ const { PROJECT_ROOT } = require('../utils/instructions');
 const { canAgentBeInColumn, settleOwner, previousWorker, isBoardMember, userName } = require('../utils/assignment');
 const { patchMetadata } = require('../services/taskFlow');
 const { detectRepo } = require('../services/gitWorkspace');
+const { readEnvironment } = require('../services/testEnvironment');
+const { continueAfterLogin, screenshotFile } = require('../services/appTester');
 const { checkPr, prWasMerged } = require('../services/pullRequests');
 
 const router = express.Router();
@@ -379,6 +381,7 @@ router.get('/:id/start-options', attachAgent, (req, res) => {
   res.json({
     capability,
     git: repo && (repo.hasRemote ? 'remote' : repo.isRepo ? 'local' : 'none'),
+    ...(capability === 'perm_qa_tester' && { environment: readEnvironment(task.project_id, db) }),
     available,
     selected: selected.filter(e => available.includes(e)),
     // Planning dispatches off the dropdown and has nothing to configure, so the
@@ -604,6 +607,18 @@ router.post('/:id/verify_again', requirePermission('task:create'), (req, res) =>
   res.json(updated);
   broadcast('task_updated', { task: updated });
   triggerRunner(task.id);
+});
+
+router.post('/:id/logged_in', requirePermission('task:update'), (req, res) => {
+  if (req.agent.id !== 'human') return res.status(403).json({ error: 'Only a person can log in' });
+  if (!continueAfterLogin(req.params.id)) return res.status(409).json({ error: 'The test is not waiting for a login' });
+  res.json({ ok: true });
+});
+
+router.get('/:id/screenshot', attachAgent, (req, res) => {
+  const file = screenshotFile(req.params.id);
+  if (!fs.existsSync(file)) return res.status(404).json({ error: 'No screenshot' });
+  res.sendFile(file);
 });
 
 // POST /tasks/:id/approve_pr — a person says the PR is merged

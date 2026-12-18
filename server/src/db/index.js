@@ -125,6 +125,14 @@ function applySchema(db) {
       updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
     );
 
+    CREATE TABLE IF NOT EXISTS test_environments (
+      project_id TEXT PRIMARY KEY REFERENCES projects(id),
+      url TEXT NOT NULL,
+      login TEXT NOT NULL DEFAULT 'none',
+      updated_by TEXT REFERENCES users(id),
+      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+
     -- ── Columns (kanban) ─────────────────────────────────────
     CREATE TABLE IF NOT EXISTS columns (
       id TEXT PRIMARY KEY,
