@@ -3,10 +3,13 @@ const assert = require('node:assert');
 const express = require('express');
 const fs = require('fs');
 const http = require('http');
+const path = require('path');
+const jwt = require('jsonwebtoken');
+process.env.JWT_SECRET = 'test';
 const { start, use } = require('./helpers');
 const appBrowser = require('../src/services/appBrowser');
 const realOpenApp = appBrowser.openApp;
-const { saveEnvironment, removeEnvironment } = require('../src/services/testEnvironment');
+const { readEnvironment, saveEnvironment, removeEnvironment } = require('../src/services/testEnvironment');
 const { screenshotFile } = require('../src/services/appTester');
 const taskFlow = require('../src/services/taskFlow');
 
@@ -80,6 +83,7 @@ before(async () => {
   const api = express();
   api.use(express.json());
   api.use('/tasks', require('../src/routes/tasks'));
+  api.use('/projects', require('../src/routes/projects'));
   server = api.listen(0);
   url = `http://127.0.0.1:${server.address().port}`;
 });
@@ -255,6 +259,25 @@ test('a test environment must be a confirmed test address', () => {
   assert.match(save({ url: 'http://user:secret@localhost:5174' }).error, /login/);
   assert.match(save({ login: 'vault' }).error, /Login/);
   assert.strictEqual(save({ url: 'http://localhost:5174' }).environment.url, ADDRESS);
+});
+
+test('only a person who has logged in can change the environment or see the screenshot', async () => {
+  const send = (headers, method, route, body) => fetch(url + route, { method, headers: { 'content-type': 'application/json', ...headers }, body: body && JSON.stringify(body) }).then(res => res.status);
+  const environment = `/projects/${BOARD}/test-environment`;
+  const other = { url: 'http://localhost:9999', confirmed: true };
+  fs.mkdirSync(path.dirname(screenshotFile('qa_shot')), { recursive: true });
+  fs.writeFileSync(screenshotFile('qa_shot'), 'PNG');
+  for (const headers of [{}, { 'x-agent-id': 'human' }, { 'x-agent-id': QA }]) {
+    const refused = [await send(headers, 'PUT', environment, other), await send(headers, 'DELETE', environment), await send(headers, 'GET', '/tasks/qa_shot/screenshot')];
+    assert.ok(refused.every(status => status === 401 || status === 403), `${JSON.stringify(headers)} got ${refused}`);
+  }
+  assert.strictEqual(readEnvironment(BOARD, app.db).url, ADDRESS);
+  const person = { authorization: `Bearer ${jwt.sign({ sub: 'usr_test' }, 'test')}` };
+  assert.strictEqual(await send(person, 'GET', '/tasks/qa_shot/screenshot'), 200);
+  assert.strictEqual(await send(person, 'PUT', environment, other), 200);
+  assert.strictEqual(readEnvironment(BOARD, app.db).updated_by, 'usr_test');
+  assert.strictEqual(await send(person, 'DELETE', environment), 200);
+  assert.strictEqual(readEnvironment(BOARD, app.db), null);
 });
 
 test('the real browser only opens the test environment', async t => {

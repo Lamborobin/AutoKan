@@ -102,7 +102,7 @@ runs on every task.
 |---|---|
 | Document Verifier | Always, for documents |
 | Code Verifier | Always, for code |
-| QA Tester | A criterion can only be checked in the running app, and the board has a test environment |
+| QA Tester | Always, for code, after the Code Verifier |
 | UX Lead | Something the user sees has changed |
 | Security Tester | The change touches login, permissions, API or data |
 | Privacy Reviewer | The document is about people, or will be read outside the organisation |

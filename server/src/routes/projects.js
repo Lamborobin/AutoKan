@@ -6,7 +6,7 @@ const { execSync } = require('child_process');
 const { getDb } = require('../db');
 const { generateProjectId } = require('../utils/ids');
 const { TEST_CLIENT_ID } = require('../config/constants');
-const { requireAuth } = require('../middleware/auth');
+const { requireAuth, requirePerson } = require('../middleware/auth');
 const { scaffoldProjectInstructions } = require('../utils/instructions');
 const runnersRegistry = require('../seed/runners.json');
 const sectorsRegistry = require('../seed/sectors.json');
@@ -347,7 +347,7 @@ router.get('/:id/test-environment', requireAuth, (req, res) => {
   res.json({ environment: readEnvironment(req.params.id, db) });
 });
 
-router.put('/:id/test-environment', requireAuth, (req, res) => {
+router.put('/:id/test-environment', requirePerson, (req, res) => {
   const db = getDb();
   if (!db.prepare('SELECT 1 FROM projects WHERE id = ?').get(req.params.id)) return res.status(404).json({ error: 'Project not found' });
   const saved = saveEnvironment(req.params.id, req.body || {}, req.user?.sub, db);
@@ -355,7 +355,7 @@ router.put('/:id/test-environment', requireAuth, (req, res) => {
   res.json(saved);
 });
 
-router.delete('/:id/test-environment', requireAuth, (req, res) => {
+router.delete('/:id/test-environment', requirePerson, (req, res) => {
   const db = getDb();
   if (!db.prepare('SELECT 1 FROM projects WHERE id = ?').get(req.params.id)) return res.status(404).json({ error: 'Project not found' });
   removeEnvironment(req.params.id, req.user?.sub, db);

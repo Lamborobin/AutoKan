@@ -3,7 +3,7 @@ const fs = require('fs');
 const path = require('path');
 const { v4: uuidv4 } = require('uuid');
 const { getDb } = require('../db');
-const { requirePermission, attachAgent, requireAuth } = require('../middleware/auth');
+const { requirePermission, attachAgent, requireAuth, requirePerson } = require('../middleware/auth');
 const { triggerRunner, isRunning, stopRun } = require('../services/agentRunner');
 const { capabilityActions, defaultEnabledFor, enabledList, runModeOf, LIVE, notifyHumanActionMembers } = require('../services/effects');
 const { runningStep } = require('../services/runs');
@@ -615,7 +615,7 @@ router.post('/:id/logged_in', requirePermission('task:update'), (req, res) => {
   res.json({ ok: true });
 });
 
-router.get('/:id/screenshot', attachAgent, (req, res) => {
+router.get('/:id/screenshot', requirePerson, (req, res) => {
   const file = screenshotFile(req.params.id);
   if (!fs.existsSync(file)) return res.status(404).json({ error: 'No screenshot' });
   res.sendFile(file);

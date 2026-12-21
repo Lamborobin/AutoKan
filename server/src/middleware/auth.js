@@ -154,4 +154,11 @@ function attachAgent(req, res, next) {
   next();
 }
 
-module.exports = { requirePermission, requireAuth, attachAgent, attachUser };
+function requirePerson(req, res, next) {
+  requireAuth(req, res, () => {
+    if (!req.user) return res.status(403).json({ error: 'Only a person who has logged in can do this' });
+    next();
+  });
+}
+
+module.exports = { requirePermission, requireAuth, requirePerson, attachAgent, attachUser };
