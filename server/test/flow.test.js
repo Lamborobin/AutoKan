@@ -3,7 +3,7 @@ const assert = require('node:assert');
 const express = require('express');
 const fs = require('fs');
 const path = require('path');
-const { CLIENT_PATH, PROJECT_DIR, start, use, git, siblings, newProject, newRepo, writeFiles } = require('./helpers');
+const { personHeaders, CLIENT_PATH, PROJECT_DIR, start, use, git, siblings, newProject, newRepo, writeFiles } = require('./helpers');
 const github = require('../src/services/github');
 
 const CODE = 'prj_a1b2c3d4';
@@ -33,7 +33,7 @@ const settled = async (id, columns) => {
   return taskOf(id);
 };
 async function call(method, route, body) {
-  const res = await fetch(url + route, { method, headers: { 'content-type': 'application/json', 'x-agent-id': 'human' }, body: body && JSON.stringify(body) });
+  const res = await fetch(url + route, { method, headers: { 'content-type': 'application/json', ...personHeaders }, body: body && JSON.stringify(body) });
   return { status: res.status, body: await res.json() };
 }
 
@@ -41,6 +41,7 @@ before(async () => {
   app = await start();
   const api = express();
   api.use(express.json());
+  api.use(require('../src/middleware/auth').attachUser);
   api.use('/tasks', require('../src/routes/tasks'));
   server = api.listen(0);
   url = `http://127.0.0.1:${server.address().port}`;

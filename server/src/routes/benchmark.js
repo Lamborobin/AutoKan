@@ -31,10 +31,10 @@ function badEffects(list) {
 }
 const VALID_LAYERS = ['workspace', 'board'];
 
-// Returns true for JWT-authenticated users and legacy X-Agent-Id: human — this
+// Returns true for JWT-authenticated users — this
 // feature is a human/board-admin tool, never something an AI agent calls itself.
 function isHuman(req) {
-  return !!(req.user || req.headers['x-agent-id'] === 'human');
+  return !!req.user;
 }
 
 const runnersRegistry = require('../seed/runners.json');

@@ -1,7 +1,7 @@
 const { test, before, after } = require('node:test');
 const assert = require('node:assert');
 const express = require('express');
-const { start, use, newProject } = require('./helpers');
+const { personHeaders, start, use, newProject } = require('./helpers');
 
 const item = (text, resolved = false) => ({ item: text, resolved });
 const many = resolved => Array.from({ length: 25 }, (_, i) => item(`Decision ${i + 1}`, resolved));
@@ -21,7 +21,7 @@ const planner = () => app.db.prepare("SELECT id FROM agents WHERE project_id = '
 const isRunning = id => require('../src/services/agentRunner').isRunning(id);
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function call(method, route, body, as = 'human') {
-  const res = await fetch(url + route, { method, headers: { 'content-type': 'application/json', 'x-agent-id': as }, body: body && JSON.stringify(body) });
+  const res = await fetch(url + route, { method, headers: { 'content-type': 'application/json', ...(as === 'human' ? personHeaders : { 'x-agent-id': as }) }, body: body && JSON.stringify(body) });
   return { status: res.status, body: await res.json().catch(() => null) };
 }
 async function plan(steps, fields = {}) {
@@ -41,6 +41,7 @@ before(async () => {
   newProject();
   const api = express();
   api.use(express.json());
+  api.use(require('../src/middleware/auth').attachUser);
   api.use('/tasks', require('../src/routes/tasks'));
   server = api.listen(0);
   url = `http://127.0.0.1:${server.address().port}`;

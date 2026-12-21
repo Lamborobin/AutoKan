@@ -2,15 +2,10 @@ import axios from 'axios';
 
 const api = axios.create({ baseURL: '/api' });
 
-// Attach JWT token if present; fall back to X-Agent-Id for AI agent calls
+// Attach JWT token if present
 api.interceptors.request.use(config => {
   const token = localStorage.getItem('fa_token');
-  if (token) {
-    config.headers['Authorization'] = `Bearer ${token}`;
-  } else {
-    // Legacy: keep X-Agent-Id for dev/agent runner compat
-    config.headers['X-Agent-Id'] = 'human';
-  }
+  if (token) config.headers['Authorization'] = `Bearer ${token}`;
   return config;
 });
 
