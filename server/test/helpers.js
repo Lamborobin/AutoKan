@@ -20,6 +20,9 @@ const OUTCOMES = "('pm_question','pm_reviewed','pr_created','document_produced',
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 const use = (name, input = {}) => ({ type: 'tool_use', id: `t${Math.random()}`, name, input });
 const git = (command, cwd = PROJECT_DIR) => execSync(`git ${command}`, { cwd, stdio: 'pipe' }).toString().trim();
+const withoutCacheMarks = value => JSON.stringify(value, (key, part) => (key === 'cache_control' ? undefined : part));
+const historyChanged = (before, now) => !!before && now.messages.length > before.messages.length
+  && withoutCacheMarks(now.messages.slice(0, before.messages.length)) !== withoutCacheMarks(before.messages);
 const siblings = () => fs.readdirSync(path.join(ROOT, 'client')).filter(name => name.startsWith(`${FOLDER}-`));
 
 function removeFolders() {
@@ -59,8 +62,10 @@ async function start() {
     let body = '';
     req.on('data', chunk => { body += chunk; });
     req.on('end', () => {
-      const step = steps[Math.min(calls.length, steps.length - 1)];
-      calls.push(JSON.parse(body));
+      let step = steps[Math.min(calls.length, steps.length - 1)];
+      const call = JSON.parse(body);
+      if (historyChanged(calls.at(-1), call)) step = { status: 400, message: 'The earlier part of the conversation was changed.' };
+      calls.push(call);
       if (step === 'drop') return req.socket.destroy();
       if (step === 'hang') return;
       const status = step.status || 200;
@@ -122,6 +127,7 @@ async function start() {
     db.close();
     removeFolders();
     fs.rmSync(path.join(ROOT, 'data', 'versions', path.basename(DB_PATH, '.db')), { recursive: true, force: true });
+    fs.rmSync(path.join(ROOT, 'data', 'screenshots', path.basename(DB_PATH, '.db')), { recursive: true, force: true });
     for (const end of ['', '-wal', '-shm']) fs.rmSync(DB_PATH + end, { force: true });
   }
 

@@ -15,7 +15,7 @@ Verifies one task at code level after its code is in place, which normally means
 ## Outcomes
 | Outcome | Task goes to |
 |---|---|
-| The project builds, no test fails because of the task, and every criterion is met and proven | Done ✓, or the next verifier ? |
+| The project builds, no test fails because of the task, and every criterion is met and proven | Done ✓. When the board has a QA Tester, it waits in Verifying for it ✓. Other verifiers ? |
 | A criterion is not met, or its test is missing or proves nothing | Back to In Progress with the feedback, to the agent that wrote the code. When a person wrote it, it goes back to that person. The third time, or when nobody can get it back → Human Action ✓ |
 | The task broke the build or a test, its own or another | The same as when a criterion is not met ✓ |
 | A test failed before the task too | Does not stop the task. The result says what failed ✓ |

@@ -18,6 +18,7 @@ const { metadataOf, patchMetadata, sendToHumanAction, sendToVerifying, sendBack,
 const { ACTION_TOOL, DOCUMENT_MAX_CHARS, runAction, loadRunnerPrompt, modelParams, cachedSystem, clipToolResult, buildSystemPrompt, taskHistory, readFileFromDir, listFilesInDir, canReadForBoard, requireLinkedClientPath } = require('./runnerContext');
 const { COMMAND_SHELL, BASH_FORBIDDEN, checkWork, hasCode, prepareTestContext, runProjectTests } = require('./projectCheck');
 const { CODE_VERIFYING_TOOLS, runVerifyCode } = require('./codeVerifier');
+const { APP_TESTING_TOOLS, runTestInApp } = require('./appTester');
 const { startNextVersion, finishCoding } = require('./codeDelivery');
 const { saveVersion } = require('./earlierVersion');
 
@@ -1558,6 +1559,7 @@ const TOOL_SETS = {
   implementation_tools: IMPLEMENTATION_TOOLS,
   testing_tools: TESTING_TOOLS,
   code_verifying_tools: CODE_VERIFYING_TOOLS,
+  app_testing_tools: APP_TESTING_TOOLS,
   producing_tools: PRODUCING_TOOLS,
   verifying_tools: VERIFYING_TOOLS,
 };
@@ -1597,6 +1599,7 @@ const HANDLERS = {
   implement_in_worktree: runImplementation,
   test_with_retry: runTestWithRetry,
   verify_code: runVerifyCode,
+  test_in_app: runTestInApp,
   produce_document: runProduceDocument,
   verify_document: runVerifyDocument,
 };

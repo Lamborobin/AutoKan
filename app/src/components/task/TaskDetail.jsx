@@ -719,6 +719,15 @@ export default function TaskDetail() {
               <div className="bg-amber-500/10 border border-amber-500/20 rounded-lg p-3">
                 <p className="text-sm font-medium text-amber-400 mb-1">Human Action Required</p>
                 <p className="text-sm text-amber-300/70">{task.human_action_reason}</p>
+                {task.metadata?.waiting_for_login && (
+                  <button
+                    type="button"
+                    onClick={() => tasksApi.loggedIn(task.id).catch(() => {})}
+                    className="mt-2 rounded-lg bg-accent px-3 py-1.5 text-sm font-medium text-white hover:bg-accent/80 focus:outline-none focus:ring-2 focus:ring-accent transition-colors"
+                  >
+                    I have logged in
+                  </button>
+                )}
               </div>
             )}
 

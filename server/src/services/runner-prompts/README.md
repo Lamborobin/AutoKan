@@ -11,6 +11,7 @@ The steps each agent is given together with the task. They are part of the runne
 | `clarify-final-review.md` | Planner, when every checklist item is resolved |
 | `implement-in-worktree.md` | Coder |
 | `verify-code.md` | Code Verifier |
+| `test-in-app.md` | QA Tester |
 | `test-with-retry.md` | Regression Test Runner |
 | `produce-document.md` | Document Producer |
 | `verify-document.md` | Document Verifier |

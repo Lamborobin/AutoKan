@@ -33,6 +33,16 @@
       "is_coder": true
     },
     {
+      "id": "perm_qa_tester",
+      "tests_in_app": "code",
+      "label": "QA Tester",
+      "description": "Uses the running app in a test environment the way a person would, and checks that the task works and looks right. Never sees the code.",
+      "color": "#0ea5e9",
+      "write_access": null,
+      "context_docs": ["docs/rules.md"],
+      "is_coder": false
+    },
+    {
       "id": "perm_test_regression",
       "label": "Regression Test Runner",
       "description": "Runs targeted regression checks for a specific bug fix — reproduces the original bug, confirms the fix resolves it, and adds a regression test to prevent recurrence.",
@@ -103,6 +113,19 @@
       "max_iterations": 30,
       "max_test_minutes": 30,
       "description": "Verifies a task after its code is merged. The server builds the project and runs all its tests, and the agent checks the requirements one at a time. Approved work is done; work with a fault goes back to the one who wrote it."
+    },
+    {
+      "id": "runner_test_in_app",
+      "capability": "perm_qa_tester",
+      "column": "col_verifying",
+      "personality_file": "instructions/qa-tester.md",
+      "handler": "test_in_app",
+      "tools": "app_testing_tools",
+      "model_default": "claude-opus-5-5",
+      "max_run_cost_usd": 0.6,
+      "use_worktree": false,
+      "max_iterations": 40,
+      "description": "Tests a task in the board's test environment after the Code Verifier has approved it. Waits for a person to press Start when the right version is there. Approved work is done; work that does not work goes back to the one who wrote it."
     },
     {
       "id": "runner_run_regression_tests",

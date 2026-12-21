@@ -8,7 +8,7 @@
     "start": "node src/index.js",
     "db:init": "node src/db/init.js",
     "db:reset": "node scripts/reset-db.js",
-    "test": "node --test test/prompts.test.js test/errors.test.js test/models.test.js test/planner.test.js test/coder.test.js test/testers.test.js test/documents.test.js test/assignment.test.js test/flow.test.js"
+    "test": "node --test test/prompts.test.js test/errors.test.js test/models.test.js test/planner.test.js test/coder.test.js test/testers.test.js test/documents.test.js test/assignment.test.js test/flow.test.js test/qa.test.js"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.91.1",
@@ -21,6 +21,7 @@
     "jsonwebtoken": "^9.0.3",
     "morgan": "^1.10.0",
     "nodemailer": "^8.0.7",
+    "playwright-core": "^1.61.1",
     "uuid": "^9.0.1"
   },
   "devDependencies": {

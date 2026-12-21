@@ -6,6 +6,7 @@ import {
   BookOpen, Info, Mail, UserPlus, FlaskConical, Link2 as LinkIcon, Wrench, Undo2, Redo2, Clock,
 } from 'lucide-react';
 import FlowSettingsPanel from './FlowSettingsPanel';
+import TestEnvironmentSettings from './TestEnvironmentSettings';
 import AiContextPanel from './AiContextPanel';
 import BenchmarkPanel from './BenchmarkPanel';
 import InfoModal from './InfoModal';
@@ -912,6 +913,7 @@ export default function SettingsPage() {
                 updateProject={updateProject}
                 refreshKey={connRefreshKey}
               />
+              <TestEnvironmentSettings project={currentProject} />
             </div>
           </div>
         )}

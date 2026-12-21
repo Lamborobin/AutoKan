@@ -33,6 +33,9 @@ export const projectsApi = {
   clone: (id, data) => api.post(`/projects/${id}/clone`, data).then(r => r.data),
   clientRepos: () => api.get('/projects/client-repos').then(r => r.data),
   sectors: () => api.get('/projects/sectors').then(r => r.data),
+  testEnvironment: (id) => api.get(`/projects/${id}/test-environment`).then(r => r.data.environment),
+  saveTestEnvironment: (id, data) => api.put(`/projects/${id}/test-environment`, data).then(r => r.data.environment),
+  removeTestEnvironment: (id) => api.delete(`/projects/${id}/test-environment`).then(r => r.data),
 };
 
 export const effectsApi = {
@@ -77,6 +80,8 @@ export const tasksApi = {
   archive: (id) => api.post(`/tasks/${id}/archive`).then(r => r.data),
   unarchive: (id) => api.post(`/tasks/${id}/unarchive`).then(r => r.data),
   verifyAgain: (id) => api.post(`/tasks/${id}/verify_again`).then(r => r.data),
+  loggedIn: (id) => api.post(`/tasks/${id}/logged_in`).then(r => r.data),
+  screenshot: (id) => api.get(`/tasks/${id}/screenshot`, { responseType: 'blob' }).then(r => URL.createObjectURL(r.data)),
   approvePr: (id) => api.post(`/tasks/${id}/approve_pr`).then(r => r.data),
   checkPr: (id) => api.get(`/tasks/${id}/check_pr`).then(r => r.data),
   syncGithub: (id, manual = false) => api.post(`/tasks/${id}/sync_github`, { manual }).then(r => r.data),
