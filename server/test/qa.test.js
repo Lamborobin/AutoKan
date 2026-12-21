@@ -181,13 +181,14 @@ test('the tools act on the page the agent asked for', async () => {
   assert.deepStrictEqual(browser.actions, [['open', '/cart'], ['click', 1], ['type', 2, 'hello'], ['screen', 375, 700]]);
 });
 
-test('only the latest screenshot is sent to the AI', async () => {
+test('the conversation is only added to, so earlier screenshots stay', async () => {
   qaTask('qa_screens');
   const run = await app.run('qa_screens', 'perm_qa_tester', [look, look, look, done('works')], { fields: LIVE });
   const images = run.calls[3].messages.flatMap(m => (Array.isArray(m.content) ? m.content : []))
     .flatMap(block => (Array.isArray(block.content) ? block.content : []))
     .filter(part => part.type === 'image');
-  assert.strictEqual(images.length, 1);
+  assert.strictEqual(images.length, 3);
+  assert.strictEqual(run.task.column_id, 'col_done');
 });
 
 test('a person logs in before the agent starts, and the AI sees nothing until then', async () => {
@@ -263,7 +264,7 @@ test('the real browser only opens the test environment', async t => {
   });
   const other = await serve(() => '<title>Other</title>');
   const otherUrl = `http://127.0.0.1:${other.address().port}/`;
-  const site = await serve(req => (req.url === '/cart' ? '<title>Cart</title><h1>Cart</h1>'
+  const site = await serve(req => (req.url === '/cart' ? '<title>Cart</title><h1>Cart</h1><div style="height:3000px"></div><script>onscroll = () => { document.body.firstChild.textContent = `At ${Math.round(scrollY)}`; }</script>'
     : `<title>Home</title><a href="${otherUrl}">Away</a><button onclick="document.title='Pressed'">Press</button><input aria-label="Name">`));
   const siteUrl = `http://127.0.0.1:${site.address().port}/`;
   let session;
@@ -283,6 +284,8 @@ test('the real browser only opens the test environment', async t => {
     assert.match(away.blocked, /Only the test environment may be opened/);
     assert.match((await session.openPage(otherUrl)).error, /Only pages of the test environment/);
     assert.strictEqual((await session.openPage('/cart')).title, 'Cart');
+    await session.scroll('down');
+    assert.match((await session.look()).text, /At 600/);
     await session.openPage('/');
     await session.look();
     assert.strictEqual((await session.click(2)).title, 'Pressed');

@@ -12,7 +12,6 @@ const { ACTION_TOOL, runAction, loadRunnerPrompt, modelParams, cachedSystem, cli
 
 const MAX_DURATION_MS = 10 * 60 * 1000;
 const LOGIN_WAIT_MS = 10 * 60 * 1000;
-const OLD_SCREENSHOT = 'An earlier screenshot, left out to save space.';
 
 const control = { type: 'number', description: 'The number of the control, from the last look at the page.' };
 
@@ -38,7 +37,7 @@ const APP_TESTING_TOOLS = [
             type: 'object',
             properties: {
               requirement: { type: 'string', description: 'The requirement, as a plain statement.' },
-              status: { type: 'string', enum: STATUSES, description: 'works: you did it in the app, and it worked and looked right. does_not_work: it does not work, or does not look right. not_checked: you could not get to it in the app. not_applicable: it is not something that can be seen or done in the app.' },
+              status: { type: 'string', enum: STATUSES, description: 'works: you did it in the app, in every case the requirement names, and it worked and looked right. does_not_work: it does not work, or does not look right. not_checked: you could not get to it in the app. not_applicable: it is not something that can be seen or done in the app.' },
               steps: { type: 'string', description: 'Only for does_not_work: the steps that show it, from the first page.' },
               note: { type: 'string', description: 'What is wrong, what stopped you, or why it cannot be seen in the app. Leave out when it works.' },
             },
@@ -120,18 +119,6 @@ async function runTestInApp(task, agent, runner) {
   }
 }
 
-function leaveOutOldScreenshots(messages) {
-  const last = messages.length - 1;
-  messages.forEach((message, i) => {
-    if (i === last || message.role !== 'user' || !Array.isArray(message.content)) return;
-    for (const block of message.content) {
-      if (block.type === 'tool_result' && Array.isArray(block.content) && block.content.some(part => part.type === 'image')) {
-        block.content = block.content.map(part => (part.type === 'image' ? { type: 'text', text: OLD_SCREENSHOT } : part));
-      }
-    }
-  });
-}
-
 function pageResult(view) {
   const { screenshot, ...rest } = view;
   return [
@@ -165,7 +152,6 @@ async function testApp({ db, task, agent, runner, session, environment }) {
       sendToHumanAction(db, task, agent, 'The test took too long and was stopped.');
       return;
     }
-    leaveOutOldScreenshots(messages);
     const response = await withHardTimeout(signal => createMessage({
       ...modelParams(agent, runner),
       max_tokens: 8192,

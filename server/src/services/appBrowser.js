@@ -4,6 +4,7 @@ const PAGE_TEXT_MAX_CHARS = 6000;
 const CONTROLS_MAX = 150;
 const ACTION_TIMEOUT_MS = 5000;
 const LOAD_TIMEOUT_MS = 30000;
+const REDRAW_MS = 400;
 
 const firstLine = err => String(err?.message || err).split('\n')[0].replace(/^\w+Error: /, '').trim();
 
@@ -93,9 +94,10 @@ async function openApp({ url, headless = true }) {
     return {
       origin,
       async look() {
+        await page.waitForTimeout(REDRAW_MS);
         const controls = await page.evaluate(markControls, CONTROLS_MAX);
         const text = (await page.evaluate(() => document.body?.innerText || '')).slice(0, PAGE_TEXT_MAX_CHARS);
-        const screenshot = (await page.screenshot({ type: 'jpeg', quality: 70 })).toString('base64');
+        const screenshot = (await page.screenshot({ type: 'jpeg', quality: 70, animations: 'disabled' })).toString('base64');
         return { ...(await where()), screen: page.viewportSize(), text, controls, screenshot };
       },
       openPage(address) {
@@ -145,7 +147,7 @@ async function openApp({ url, headless = true }) {
         return sameOrigin(page.url(), origin);
       },
       async saveScreenshot(file) {
-        await page.screenshot({ path: file, type: 'png' });
+        await page.screenshot({ path: file, type: 'png', animations: 'disabled' });
       },
       close: () => browser.close(),
     };
