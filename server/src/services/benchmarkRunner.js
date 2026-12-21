@@ -4,6 +4,7 @@ const crypto = require('crypto');
 const { v4: uuidv4 } = require('uuid');
 const runnersRegistry = require('../seed/runners.json');
 const { getDb } = require('../db');
+const { internalHeaders } = require('../middleware/auth');
 const { GLOBAL_INSTRUCTIONS_DIR, PROJECT_ROOT } = require('../utils/instructions');
 const { triggerRunner } = require('./agentRunner');
 const { API_TIMEOUT_MS, createMessage, withHardTimeout } = require('./aiClient');
@@ -428,7 +429,7 @@ function findCapableAgent(projectId, capability) {
 async function dispatchProbingTask({ title, description, acceptanceCriteria, columnId, agentId, projectId, capability, modelOverride, thinkingOverride, allowedEffects }) {
   const res = await fetch(`http://localhost:${PORT}/api/tasks`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'x-agent-id': 'human' },
+    headers: { 'Content-Type': 'application/json', ...internalHeaders },
     body: JSON.stringify({
       title,
       description,

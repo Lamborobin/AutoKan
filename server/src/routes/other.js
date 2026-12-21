@@ -17,9 +17,9 @@ const THINKING_ERROR = `thinking must be one of: ${THINKING_MODES.join(', ')} (o
 
 const PROJECT_ROOT = path.join(__dirname, '../../..');
 
-// Returns true for JWT-authenticated users (Google OAuth) and legacy X-Agent-Id: human
+// Returns true for JWT-authenticated users (Google OAuth)
 function isHuman(req) {
-  return !!(req.user || req.headers['x-agent-id'] === 'human');
+  return !!req.user;
 }
 
 // ── Agents ────────────────────────────────────────────────────────────────────
@@ -88,7 +88,6 @@ agentsRouter.get('/:id', attachAgent, (req, res) => {
 });
 
 agentsRouter.post('/', (req, res) => {
-  const agentId = req.headers['x-agent-id'];
   if (!isHuman(req)) return res.status(403).json({ error: 'Only humans can create agents' });
 
   const db = getDb();
@@ -136,7 +135,6 @@ agentsRouter.post('/', (req, res) => {
 });
 
 agentsRouter.post('/:id/save-as-template', (req, res) => {
-  const agentId = req.headers['x-agent-id'];
   if (!isHuman(req)) return res.status(403).json({ error: 'Only humans can save templates' });
 
   const db = getDb();
@@ -175,7 +173,6 @@ agentsRouter.post('/:id/save-as-template', (req, res) => {
 });
 
 agentsRouter.patch('/:id', (req, res) => {
-  const agentId = req.headers['x-agent-id'];
   if (!isHuman(req)) return res.status(403).json({ error: 'Only humans can modify agents' });
 
   const db = getDb();
@@ -244,7 +241,6 @@ agentsRouter.patch('/:id', (req, res) => {
 });
 
 agentsRouter.post('/:id/archive', (req, res) => {
-  const agentId = req.headers['x-agent-id'];
   if (!isHuman(req)) return res.status(403).json({ error: 'Only humans can archive agents' });
 
   const db = getDb();
@@ -257,7 +253,6 @@ agentsRouter.post('/:id/archive', (req, res) => {
 });
 
 agentsRouter.post('/:id/unarchive', (req, res) => {
-  const agentId = req.headers['x-agent-id'];
   if (!isHuman(req)) return res.status(403).json({ error: 'Only humans can unarchive agents' });
 
   const db = getDb();
@@ -267,7 +262,6 @@ agentsRouter.post('/:id/unarchive', (req, res) => {
 });
 
 agentsRouter.delete('/:id', (req, res) => {
-  const agentId = req.headers['x-agent-id'];
   if (!isHuman(req)) return res.status(403).json({ error: 'Only humans can delete agents' });
 
   const db = getDb();
@@ -325,7 +319,6 @@ columnsRouter.get('/', attachAgent, (req, res) => {
 });
 
 columnsRouter.post('/', (req, res) => {
-  const agentId = req.headers['x-agent-id'];
   if (!isHuman(req)) return res.status(403).json({ error: 'Only humans can create columns' });
 
   const db = getDb();
@@ -353,7 +346,6 @@ columnsRouter.post('/', (req, res) => {
 });
 
 columnsRouter.patch('/:id', (req, res) => {
-  const agentId = req.headers['x-agent-id'];
   if (!isHuman(req)) return res.status(403).json({ error: 'Only humans can modify columns' });
 
   const db = getDb();
@@ -371,7 +363,6 @@ columnsRouter.patch('/:id', (req, res) => {
 });
 
 columnsRouter.post('/:id/archive', (req, res) => {
-  const agentId = req.headers['x-agent-id'];
   if (!isHuman(req)) return res.status(403).json({ error: 'Only humans can archive columns' });
 
   const db = getDb();
@@ -385,7 +376,6 @@ columnsRouter.post('/:id/archive', (req, res) => {
 });
 
 columnsRouter.post('/:id/unarchive', (req, res) => {
-  const agentId = req.headers['x-agent-id'];
   if (!isHuman(req)) return res.status(403).json({ error: 'Only humans can unarchive columns' });
 
   const db = getDb();
@@ -395,7 +385,6 @@ columnsRouter.post('/:id/unarchive', (req, res) => {
 });
 
 columnsRouter.delete('/:id', (req, res) => {
-  const agentId = req.headers['x-agent-id'];
   if (!isHuman(req)) return res.status(403).json({ error: 'Only humans can delete columns' });
 
   const db = getDb();
@@ -867,7 +856,6 @@ agentTemplatesRouter.get('/', attachAgent, (req, res) => {
 });
 
 agentTemplatesRouter.post('/', (req, res) => {
-  const agentId = req.headers['x-agent-id'];
   if (!isHuman(req)) return res.status(403).json({ error: 'Only humans can create templates' });
 
   const db = getDb();
@@ -894,7 +882,6 @@ agentTemplatesRouter.post('/', (req, res) => {
 });
 
 agentTemplatesRouter.patch('/:id', (req, res) => {
-  const agentId = req.headers['x-agent-id'];
   if (!isHuman(req)) return res.status(403).json({ error: 'Only humans can modify templates' });
 
   const db = getDb();
@@ -927,7 +914,6 @@ agentTemplatesRouter.patch('/:id', (req, res) => {
 });
 
 agentTemplatesRouter.post('/:id/archive', (req, res) => {
-  const agentId = req.headers['x-agent-id'];
   if (!isHuman(req)) return res.status(403).json({ error: 'Only humans can archive templates' });
 
   const db = getDb();
@@ -937,7 +923,6 @@ agentTemplatesRouter.post('/:id/archive', (req, res) => {
 });
 
 agentTemplatesRouter.post('/:id/unarchive', (req, res) => {
-  const agentId = req.headers['x-agent-id'];
   if (!isHuman(req)) return res.status(403).json({ error: 'Only humans can unarchive templates' });
 
   const db = getDb();
@@ -947,7 +932,6 @@ agentTemplatesRouter.post('/:id/unarchive', (req, res) => {
 });
 
 agentTemplatesRouter.delete('/:id', (req, res) => {
-  const agentId = req.headers['x-agent-id'];
   if (!isHuman(req)) return res.status(403).json({ error: 'Only humans can delete templates' });
 
   const db = getDb();

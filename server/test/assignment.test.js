@@ -3,7 +3,7 @@ const assert = require('node:assert');
 const express = require('express');
 const fs = require('fs');
 const path = require('path');
-const { CLIENT_PATH, PROJECT_DIR, start, use, git, siblings, newProject, newRepo } = require('./helpers');
+const { personHeaders, CLIENT_PATH, PROJECT_DIR, start, use, git, siblings, newProject, newRepo } = require('./helpers');
 
 const BOARD = 'prj_a1b2c3d4';
 let app;
@@ -11,7 +11,7 @@ let server;
 let url;
 
 async function call(method, path, body) {
-  const res = await fetch(url + path, { method, headers: { 'content-type': 'application/json', 'x-agent-id': 'human' }, body: body && JSON.stringify(body) });
+  const res = await fetch(url + path, { method, headers: { 'content-type': 'application/json', ...personHeaders }, body: body && JSON.stringify(body) });
   return { status: res.status, body: await res.json() };
 }
 const agentWith = capability => app.db.prepare('SELECT * FROM agents WHERE project_id = ? AND role_ids LIKE ?').get(BOARD, `%"${capability}"%`);
@@ -27,6 +27,7 @@ before(async () => {
   app.db.prepare("INSERT INTO users (id, google_id, email) VALUES ('usr_other', 'other', 'other@example.com')").run();
   const api = express();
   api.use(express.json());
+  api.use(require('../src/middleware/auth').attachUser);
   api.use('/tasks', require('../src/routes/tasks'));
   server = api.listen(0);
   url = `http://127.0.0.1:${server.address().port}`;
@@ -123,7 +124,7 @@ for (const capability of ['perm_planning', 'perm_coding', 'perm_code_verifier', 
     await run;
     await new Promise(resolve => setTimeout(resolve, 1000));
     assert.strictEqual(app.requests(), 1);
-    assert.deepStrictEqual(app.db.prepare("SELECT message FROM task_logs WHERE task_id = ? AND action = 'run_stopped'").all(id).map(l => l.message), ['Stopped by a person']);
+    assert.deepStrictEqual(app.db.prepare("SELECT message FROM task_logs WHERE task_id = ? AND action = 'run_stopped'").all(id).map(l => l.message), ['Stopped by Lead User']);
     assert.strictEqual((await call('POST', `/tasks/${id}/stop`)).status, 409);
   });
 }

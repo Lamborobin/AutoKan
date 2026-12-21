@@ -3,6 +3,7 @@ const os = require('os');
 const path = require('path');
 const http = require('http');
 const { execSync } = require('child_process');
+const jwt = require('jsonwebtoken');
 
 const ROOT = path.join(__dirname, '../..');
 const FOLDER = `_autokan_test_${process.pid}`;
@@ -11,6 +12,8 @@ const PROJECT_DIR = path.join(ROOT, CLIENT_PATH);
 const DB_PATH = path.join(os.tmpdir(), `autokan-test-${process.pid}.db`);
 if (require.cache[require.resolve('../src/db')]) throw new Error('Load the test helpers before the server code, otherwise the tests use the real database.');
 process.env.DB_PATH = DB_PATH;
+process.env.JWT_SECRET = 'test';
+const personHeaders = { authorization: `Bearer ${jwt.sign({ sub: 'usr_lead' }, 'test')}` };
 
 const BOARD = 'prj_a1b2c3d4';
 const DOCUMENT_BOARD = 'prj_health01';
@@ -85,7 +88,7 @@ async function start() {
   const db = getDb();
   if (path.resolve(db.name) !== path.resolve(DB_PATH)) throw new Error('The tests must not use the real database.');
   db.prepare('UPDATE projects SET client_path = ? WHERE id IN (?, ?)').run(CLIENT_PATH, BOARD, DOCUMENT_BOARD);
-  db.prepare("INSERT INTO users (id, google_id, email, first_name, last_name) VALUES ('usr_test', 'test', 'test@example.com', 'Test', 'User')").run();
+  db.prepare("INSERT INTO users (id, google_id, email, first_name, last_name) VALUES ('usr_test', 'test', 'test@example.com', 'Test', 'User'), ('usr_lead', 'lead', 'lead@example.com', 'Lead', 'User')").run();
 
   async function run(taskId, capability, nextSteps, { agentText = null, outcomes = 1, fields = {} } = {}) {
     const board = ['perm_producing', 'perm_verifying'].includes(capability) ? DOCUMENT_BOARD : BOARD;
@@ -134,4 +137,4 @@ async function start() {
   return { db, run, stop, requests: () => calls.length };
 }
 
-module.exports = { ROOT, CLIENT_PATH, PROJECT_DIR, start, use, git, siblings, newProject, newRepo, writeFiles };
+module.exports = { personHeaders, ROOT, CLIENT_PATH, PROJECT_DIR, start, use, git, siblings, newProject, newRepo, writeFiles };

@@ -1,7 +1,12 @@
+const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
 const { getDb } = require('../db');
 
 const JWT_SECRET = process.env.JWT_SECRET || 'AutoKan-dev-secret-change-in-production';
+const HUMAN = { id: 'human', role: 'human', permissions: ['*'] };
+const OPEN_ROUTES = ['POST /auth/google', 'GET /invites/verify', 'GET /health'];
+const INTERNAL_KEY = crypto.randomBytes(32).toString('hex');
+const internalHeaders = { 'x-autokan-internal': INTERNAL_KEY };
 
 /**
  * Superadmin is a platform-wide role, not scoped to a single subscription/workspace —
@@ -35,7 +40,13 @@ function attachUser(req, res, next) {
       req.isSuperAdmin = checkIsSuperAdmin(decoded.sub);
     } catch { /* invalid token — ignore, let next layer decide */ }
   }
+  if (!req.user && req.headers['x-autokan-internal'] === INTERNAL_KEY) req.agent = { ...HUMAN };
   next();
+}
+
+function requireLogin(req, res, next) {
+  if (req.user || req.agent || OPEN_ROUTES.includes(`${req.method} ${req.path}`)) return next();
+  res.status(401).json({ error: 'Log in first' });
 }
 
 /**
@@ -61,7 +72,7 @@ function requireAuth(req, res, next) {
 
   // AI agents use X-Agent-Id header (not human logins)
   const agentId = req.headers['x-agent-id'];
-  if (agentId && agentId !== 'human') {
+  if (agentId) {
     const db = getDb();
     const agent = db.prepare('SELECT * FROM agents WHERE id = ? AND active = 1').get(agentId);
     if (agent) {
@@ -80,19 +91,12 @@ function requireAuth(req, res, next) {
  */
 function requirePermission(permission) {
   return (req, res, next) => {
-    // JWT human — full access
-    if (req.user) {
-      if (!req.agent) req.agent = { id: 'human', role: 'human', permissions: ['*'] };
+    if (req.user || req.agent?.id === 'human') {
+      if (!req.agent) req.agent = { ...HUMAN };
       return next();
     }
 
     const agentId = req.headers['x-agent-id'];
-
-    // Legacy X-Agent-Id: human (kept for dev convenience / agent runner)
-    if (agentId === 'human') {
-      req.agent = { id: 'human', role: 'human', permissions: ['*'] };
-      return next();
-    }
 
     if (!agentId) {
       return res.status(401).json({ error: 'Missing authentication' });
@@ -141,11 +145,6 @@ function attachAgent(req, res, next) {
   const agentId = req.headers['x-agent-id'];
   if (!agentId) return next();
 
-  if (agentId === 'human') {
-    req.agent = { id: 'human', role: 'human', permissions: ['*'] };
-    return next();
-  }
-
   const db = getDb();
   const agent = db.prepare('SELECT * FROM agents WHERE id = ? AND active = 1').get(agentId);
   if (agent) {
@@ -161,4 +160,4 @@ function requirePerson(req, res, next) {
   });
 }
 
-module.exports = { requirePermission, requireAuth, requirePerson, attachAgent, attachUser };
+module.exports = { internalHeaders, requireLogin, requirePermission, requireAuth, requirePerson, attachAgent, attachUser };

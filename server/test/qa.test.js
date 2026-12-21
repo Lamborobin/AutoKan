@@ -4,9 +4,7 @@ const express = require('express');
 const fs = require('fs');
 const http = require('http');
 const path = require('path');
-const jwt = require('jsonwebtoken');
-process.env.JWT_SECRET = 'test';
-const { start, use } = require('./helpers');
+const { personHeaders, start, use } = require('./helpers');
 const appBrowser = require('../src/services/appBrowser');
 const realOpenApp = appBrowser.openApp;
 const { readEnvironment, saveEnvironment, removeEnvironment } = require('../src/services/testEnvironment');
@@ -38,7 +36,7 @@ const metaOf = id => JSON.parse(taskOf(id).metadata);
 const agentWith = capability => app.db.prepare('SELECT * FROM agents WHERE project_id = ? AND role_ids LIKE ?').get(BOARD, `%"${capability}"%`);
 const setEnvironment = (login = 'none') => saveEnvironment(BOARD, { url: ADDRESS, login, confirmed: true }, null, app.db);
 async function call(method, route, body) {
-  const res = await fetch(url + route, { method, headers: { 'content-type': 'application/json', 'x-agent-id': 'human' }, body: body && JSON.stringify(body) });
+  const res = await fetch(url + route, { method, headers: { 'content-type': 'application/json', ...personHeaders }, body: body && JSON.stringify(body) });
   return { status: res.status, body: await res.json() };
 }
 
@@ -82,6 +80,7 @@ before(async () => {
   app.db.prepare("INSERT INTO project_members (id, project_id, email, user_id) VALUES ('pm_test', ?, 'test@example.com', 'usr_test')").run(BOARD);
   const api = express();
   api.use(express.json());
+  api.use(require('../src/middleware/auth').attachUser);
   api.use('/tasks', require('../src/routes/tasks'));
   api.use('/projects', require('../src/routes/projects'));
   server = api.listen(0);
@@ -272,11 +271,10 @@ test('only a person who has logged in can change the environment or see the scre
     assert.ok(refused.every(status => status === 401 || status === 403), `${JSON.stringify(headers)} got ${refused}`);
   }
   assert.strictEqual(readEnvironment(BOARD, app.db).url, ADDRESS);
-  const person = { authorization: `Bearer ${jwt.sign({ sub: 'usr_test' }, 'test')}` };
-  assert.strictEqual(await send(person, 'GET', '/tasks/qa_shot/screenshot'), 200);
-  assert.strictEqual(await send(person, 'PUT', environment, other), 200);
-  assert.strictEqual(readEnvironment(BOARD, app.db).updated_by, 'usr_test');
-  assert.strictEqual(await send(person, 'DELETE', environment), 200);
+  assert.strictEqual(await send(personHeaders, 'GET', '/tasks/qa_shot/screenshot'), 200);
+  assert.strictEqual(await send(personHeaders, 'PUT', environment, other), 200);
+  assert.strictEqual(readEnvironment(BOARD, app.db).updated_by, 'usr_lead');
+  assert.strictEqual(await send(personHeaders, 'DELETE', environment), 200);
   assert.strictEqual(readEnvironment(BOARD, app.db), null);
 });
 
