@@ -1,17 +1,16 @@
 const fs = require('fs');
 const path = require('path');
 const { v4: uuidv4 } = require('uuid');
-const { exec, execSync } = require('child_process');
-const util = require('util');
+const { execSync } = require('child_process');
 const { getDb } = require('../db');
 const { PROJECT_ROOT } = require('../utils/instructions');
 const { notifyHumanActionMembers, shouldPerform, runModeOf, BENCHMARK, EXTERNAL, GIT_PUSH, GIT_PUSH_SHARED } = require('./effects');
 const { writeFileSafe } = require('../utils/writeGuard');
 const { writeDocument, finishedDocument, missingFacts } = require('../utils/documentWriter');
 const { testOutcome } = require('../utils/testResults');
-const { stopProcessTree } = require('./projectCommands');
-const { API_TIMEOUT_MS, usageStore, newUsageMeter, createMessage, withHardTimeout, stopReason, actionsNamedIn, throwIfStopped, onStop } = require('./aiClient');
-const { detectRepo, worktreePathFor, taskBranch, currentBranch, readBranches, createWorktree, keepOnTaskBranch, isOnRemote, renameBranch, pushTargets, removeWorktree, checkoutForTesting, removeTestCheckout, saveNewTests } = require('./gitWorkspace');
+const { runCommand } = require('./projectCommands');
+const { API_TIMEOUT_MS, usageStore, newUsageMeter, createMessage, withHardTimeout, stopReason, actionsNamedIn } = require('./aiClient');
+const { detectRepo, worktreePathFor, taskBranch, currentBranch, readBranches, createWorktree, keepOnTaskBranch, uncommittedFiles, isOnRemote, renameBranch, pushTargets, removeWorktree, checkoutForTesting, removeTestCheckout, saveNewTests } = require('./gitWorkspace');
 const { findRunner, getAgentCapability } = require('./runnerRegistry');
 const { isRunning, broadcastTask, stopRun, trackRun, endRun, setStep } = require('./runs');
 const { metadataOf, patchMetadata, sendToHumanAction, sendToVerifying, sendBack, approveWork, feedbackText } = require('./taskFlow');
@@ -21,8 +20,6 @@ const { CODE_VERIFYING_TOOLS, runVerifyCode } = require('./codeVerifier');
 const { APP_TESTING_TOOLS, runTestInApp } = require('./appTester');
 const { startNextVersion, finishCoding } = require('./codeDelivery');
 const { saveVersion } = require('./earlierVersion');
-
-const execAsync = util.promisify(exec);
 
 // ---------------------------------------------------------------------------
 // Git worktree helpers — one isolated directory per implementation task
@@ -573,30 +570,25 @@ async function runAgentBash(command, cwd, { canPush = false, canPushShared = fal
   return { ...await runBash(command, cwd), targets };
 }
 
-async function runBash(command, cwd = PROJECT_ROOT, timeout = 60000) {
+const BASH_LIMIT_MS = 60000;
+
+async function runBash(command, cwd) {
   for (const { pattern, reason } of BASH_FORBIDDEN) {
     if (pattern.test(command)) {
       return { success: false, output: `BLOCKED: ${reason}` };
     }
   }
-  const run = execAsync(command, {
-    cwd,
-    env: { ...process.env, GIT_CEILING_DIRECTORIES: path.dirname(cwd) },
-    timeout,
-    maxBuffer: 2 * 1024 * 1024
-  });
-  const release = onStop(() => stopProcessTree(run.child));
-  try {
-    const { stdout, stderr } = await run;
-    return { success: true, output: [stdout, stderr ? `STDERR: ${stderr}` : ''].filter(Boolean).join('\n').trim() };
-  } catch (err) {
-    return { success: false, output: (err.stdout || '') + (err.stderr ? `\nSTDERR: ${err.stderr}` : '') || err.message };
-  } finally {
-    release();
-    throwIfStopped();
-  }
+  const { success, output, timedOut } = await runCommand(command, cwd, BASH_LIMIT_MS);
+  return { success, output: timedOut ? `The command was stopped because it took more than ${BASH_LIMIT_MS / 1000} seconds.\n${output}`.trim() : output };
 }
+
 const MAX_FAILED_BUILDS = 3;
+
+const UNFINISHED = {
+  commit: { stuck: 'The work is still not committed', log: 'The work is not committed yet, so the agent keeps working.', error: 'Some of your changes are not committed. Commit what belongs to the task and remove the rest' },
+  build: { missing: 'The project could not be built', stuck: 'The project still does not build', log: 'The project does not build yet, so the agent keeps working.', error: 'The project does not build. Fix it' },
+  tests: { missing: 'The tests could not be run', stuck: 'The tests for the change still fail', log: 'The tests for the change do not pass yet, so the agent keeps working.', error: 'The tests fail. Fix it' },
+};
 
 async function runImplementInWorktree(assignedTask, agent, runner) {
   const db = getDb();
@@ -689,8 +681,11 @@ async function runImplementInWorktree(assignedTask, agent, runner) {
   const MAX_DURATION_MS = 8 * 60 * 1000;
   let buildCommand = '';
   let testCommand = '';
+  let build = null;
+  let leftByBuild = [];
+  let turns = 0;
 
-  for (let i = 0; i < MAX_ITERATIONS && !completed; i++) {
+  for (; turns < MAX_ITERATIONS && !completed; turns++) {
     if (Date.now() - startedAt > MAX_DURATION_MS) {
       sendToHumanAction(db, task, agent, `Exceeded ${MAX_DURATION_MS / 1000}s without completing — likely a stuck generation or a task too large for one pass.`);
       completed = true;
@@ -719,19 +714,26 @@ async function runImplementInWorktree(assignedTask, agent, runner) {
     if (!response.content.some(b => b.type === 'tool_use')) break;
 
     const toolResults = [];
-    let build = null;
+    const asked = response.content.filter(block => block.type === 'tool_use');
+    const isAction = block => block.name === 'invoke_action';
+    const inOrder = asked.some(block => block.name === 'task_complete') ? [...asked.filter(block => !isAction(block)), ...asked.filter(isAction)] : asked;
+    const asksForHelp = asked.some(block => block.name === 'request_human');
 
-    for (const block of response.content) {
-      if (block.type !== 'tool_use') continue;
-
+    for (const block of inOrder) {
       let result;
 
       if (block.name === 'task_complete') {
         buildCommand = String(block.input.build_command || '').trim() || buildCommand;
         testCommand = String(block.input.test_command || '').trim() || testCommand;
-        const buildStartedAt = Date.now();
-        build = await checkWork(buildCommand, testCommand, workDir, runner.max_build_minutes * 60000);
-        startedAt += Date.now() - buildStartedAt;
+        const uncommitted = worktreePath ? uncommittedFiles(workDir).filter(file => !leftByBuild.includes(file)) : [];
+        if (uncommitted.length) {
+          build = { success: false, step: 'commit', output: uncommitted.join('\n') };
+        } else {
+          const buildStartedAt = Date.now();
+          build = await checkWork(buildCommand, testCommand, workDir, runner.max_build_minutes * 60000);
+          startedAt += Date.now() - buildStartedAt;
+          if (worktreePath) leftByBuild = uncommittedFiles(workDir);
+        }
       }
 
       if (block.name === 'bash') {
@@ -761,8 +763,8 @@ async function runImplementInWorktree(assignedTask, agent, runner) {
 
       } else if (block.name === 'task_complete' && !build.success && (build.missing || ++failedBuilds >= MAX_FAILED_BUILDS)) {
         sendToHumanAction(db, task, agent, build.missing
-          ? `${build.isTests ? 'The tests could not be run' : 'The project could not be built'}: ${build.missing} is not installed on this machine.`
-          : `${build.isTests ? 'The tests for the change still fail' : 'The project still does not build'} after ${failedBuilds} attempts. The agent could not fix it.`);
+          ? `${UNFINISHED[build.step].missing}: ${build.missing} is not installed on this machine.`
+          : `${UNFINISHED[build.step].stuck} after ${failedBuilds} attempts. The agent could not fix it.`);
         const unfinished = captureWork(workDir, repo, startCommit);
         if (unfinished) {
           db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, message) VALUES (?, ?, ?, ?, ?)`)
@@ -773,9 +775,9 @@ async function runImplementInWorktree(assignedTask, agent, runner) {
 
       } else if (block.name === 'task_complete' && !build.success) {
         db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, message) VALUES (?, ?, ?, ?, ?)`)
-          .run(uuidv4(), taskId, agent.id, 'note', build.isTests ? 'The tests for the change do not pass yet, so the agent keeps working.' : 'The project does not build yet, so the agent keeps working.');
+          .run(uuidv4(), taskId, agent.id, 'note', UNFINISHED[build.step].log);
         broadcastTask(db, taskId);
-        result = { error: `${build.isTests ? 'The tests fail' : 'The project does not build'}. Fix it and finish again, or call request_human if you cannot.`, output: build.output };
+        result = { error: `${UNFINISHED[build.step].error} and finish again, or call request_human if you cannot.`, output: build.output };
 
       } else if (block.name === 'task_complete') {
         const { summary } = block.input;
@@ -809,8 +811,8 @@ async function runImplementInWorktree(assignedTask, agent, runner) {
         completed = true; // stop the loop; human must resume
         result = { success: true };
 
-      } else if (block.name === 'invoke_action' && build && !build.success) {
-        result = { error: 'Not performed: the project does not build or its tests fail, so the task is not complete.' };
+      } else if (isAction(block) && build && !build.success && !asksForHelp) {
+        result = { error: 'Not performed: the work is not finished. Run the action in the same turn as task_complete.' };
 
       } else if (block.name === 'invoke_action') {
         const { action, params } = block.input;
@@ -827,6 +829,11 @@ async function runImplementInWorktree(assignedTask, agent, runner) {
     if (toolResults.length > 0) {
       messages.push({ role: 'user', content: toolResults });
     }
+  }
+
+  if (!completed && turns >= MAX_ITERATIONS) {
+    sendToHumanAction(db, task, agent, `The agent used all its ${MAX_ITERATIONS} turns without finishing. Its work is kept. Start it again to continue, or make the task smaller.`);
+    return;
   }
 
   // Fell out of the loop with no outcome tool called — do not leave this silent.

@@ -190,3 +190,65 @@ test('a benchmark leaves only a benchmark branch, and the committed change is ca
   assert.deepStrictEqual(git('branch --format=%(refname:short)').split(/\s+/).sort(), ['benchmark/task_probe', 'master']);
   assert.ok(logs.some(l => l.action === 'work_captured' && l.message.includes('new.txt')));
 });
+
+test('work that is not committed goes back to the agent and is never thrown away', async () => {
+  newRepo({ 'a.txt': 'a' });
+  const forgot = await app.run('task_forgot', 'perm_coding', [[half], [done], [bash('git add -A && git commit -q -m work')], [done]], LIVE);
+  assert.match(forgot.results(2)[0].error, /not committed/);
+  assert.match(forgot.results(2)[0].output, /half\.txt/);
+  assert.ok(git('ls-tree --name-only feature/task_forgot').includes('half.txt'));
+  const never = await app.run('task_never', 'perm_coding', [[half], [done]], LIVE);
+  assert.match(never.task.human_action_reason, /not committed after 3 attempts/);
+  assert.ok(fs.existsSync(path.join(`${PROJECT_DIR}-wt-task_never`, 'half.txt')));
+});
+
+test('files the build leaves behind do not stop the work', async () => {
+  newRepo({ 'build.js': "require('fs').writeFileSync('output.txt', 'x')" });
+  const { task, calls } = await app.run('task_output', 'perm_coding', [[bash(commitFile)], [built]], LIVE);
+  assert.match(task.human_action_reason, /on the branch feature\/task_output/);
+  assert.strictEqual(calls.length, 2);
+});
+
+test('an agent that uses all its turns goes to Human Action with that reason', async () => {
+  newProject();
+  const { task, calls } = await app.run('task_turns', 'perm_coding', [[use('task_log', { message: 'Working.' })]]);
+  assert.strictEqual(calls.length, 30);
+  assert.match(task.human_action_reason, /used all its 30 turns/);
+});
+
+test('an action waits for the build, wherever it comes in the turn', async () => {
+  newProject({ 'build.js': BROKEN });
+  const fix = use('write_file', { path: 'build.js', content: '' });
+  const run = await app.run('task_early', 'perm_coding', [[action, built], [action], [fix], [action, built]], { agentText: 'Run _notify_all_ when done.' });
+  assert.strictEqual(run.task.column_id, 'col_verifying');
+  assert.strictEqual(count(run.logs, 'notify_all'), 1);
+});
+
+test('a leftover folder that is not a copy of the project is left for a person', async () => {
+  newRepo({ 'a.txt': 'a' });
+  const copy = `${PROJECT_DIR}-wt-task_leftover`;
+  fs.mkdirSync(copy);
+  fs.writeFileSync(path.join(copy, 'old.txt'), 'old');
+  const { task, calls } = await app.run('task_leftover', 'perm_coding', [[done]], LIVE);
+  assert.match(task.human_action_reason, /no longer a copy of the project/);
+  assert.strictEqual(calls.length, 0);
+  assert.ok(fs.existsSync(path.join(copy, 'old.txt')));
+});
+
+test('a command that takes too long is stopped, and the agent is told', async t => {
+  newProject();
+  const { setTimeout: later } = global;
+  t.mock.method(global, 'setTimeout', (run, ms, ...rest) => later(run, ms === 60000 ? 1500 : ms, ...rest));
+  const slow = bash(`node -e "setTimeout(() => require('fs').writeFileSync('late.txt', 'x'), 4000)"`);
+  const run = await app.run('task_slow', 'perm_coding', [[slow], [done]]);
+  assert.match(run.results(1)[0].output, /stopped because it took more than 60 seconds/);
+  await new Promise(resolve => later(resolve, 3500));
+  assert.ok(!fs.existsSync(path.join(PROJECT_DIR, 'late.txt')));
+});
+
+test('pushing is stopped however git is written', async () => {
+  repoWithRemote();
+  const commands = ['git.exe push origin HEAD:master', '"git" push origin HEAD:master', 'GIT push origin HEAD:master'];
+  const run = await app.run('task_gitexe', 'perm_coding', [[bash(commitFile), ...commands.map(bash)], [done]], live());
+  assert.deepStrictEqual(run.results(1).slice(1).map(r => r.output.startsWith('BLOCKED')), [true, true, true]);
+});

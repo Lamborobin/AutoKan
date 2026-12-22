@@ -7,7 +7,7 @@ const { clipToolResult, readFileFromDir } = require('./runnerContext');
 const COMMAND_SHELL = process.platform === 'win32' ? 'Windows cmd' : 'sh';
 
 const BASH_FORBIDDEN = [
-  { pattern: /(^|[;&|(\n])\s*gh(\.exe)?(\s|$)/, reason: 'The gh command is not allowed — the server handles pull requests.' },
+  { pattern: /(^|[;&|(\n])\s*["']?gh(\.exe)?["']?(\s|$)/i, reason: 'The gh command is not allowed — the server handles pull requests.' },
 ];
 
 const BUILD_OUTPUT_MAX = 4000;
@@ -21,9 +21,9 @@ function commandBlocked(command) {
 
 async function checkWork(buildCommand, testCommand, workDir, timeoutMs) {
   const build = await checkCommand(buildCommand, workDir, timeoutMs);
-  if (!build.success || !testCommand) return build;
+  if (!build.success || !testCommand) return { ...build, step: 'build' };
   const tests = await checkCommand(testCommand, workDir, timeoutMs, TEST_ENV);
-  return tests.success ? build : { ...tests, isTests: true };
+  return tests.success ? build : { ...tests, step: 'tests' };
 }
 
 async function checkCommand(command, workDir, timeoutMs, env) {
