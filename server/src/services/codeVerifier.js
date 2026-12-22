@@ -2,7 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const { getDb } = require('../db');
 const { PROJECT_ROOT } = require('../utils/instructions');
-const { STATUSES, cleanCriteria, codeVerdict } = require('../utils/codeVerdict');
+const { STATUSES, cleanCriteria, unansweredCriteria, codeVerdict } = require('../utils/codeVerdict');
 const { describeRun } = require('../utils/testResults');
 const { API_TIMEOUT_MS, createMessage, withHardTimeout } = require('./aiClient');
 const { newFailures } = require('../utils/newFailures');
@@ -124,6 +124,7 @@ function compareWithBefore({ task, repoPath, version, dir, runs, limitMs }) {
       const added = newFailures({ output: run.output, dir }, { output: result.output, dir: before.dir });
       return added.length ? { failed: 'differently', added } : { failed: 'yes' };
     },
+    usedMs: () => earlier.reduce((sum, run) => sum + run.usedMs, 0),
     close() { before?.close(); },
   };
 }
@@ -169,6 +170,21 @@ async function runVerifyCode(task, agent, runner) {
   }
 }
 
+const testsRan = runs => runs.some(run => run.kind === 'tests');
+
+const projectHasTests = (task, input, runs) => input.has_tests !== false || testsRan(runs) || !!metadataOf(task).tests?.names?.length;
+
+function whatIsMissing({ task, input, runs, criteria, unanswered, unproven }) {
+  const { build_command, tests } = metadataOf(task);
+  if (unanswered.length) return `Give each of these one of the statuses ${STATUSES.join(', ')}: ${unanswered.join('; ')}`;
+  if (!criteria.length) return 'Go through the requirements one at a time and list each of them in criteria.';
+  if (build_command && !runs.some(run => run.kind === 'build')) return `Build the project with run_build first. It was built with: ${build_command}`;
+  if (projectHasTests(task, input, runs) && !testsRan(runs)) {
+    return tests?.names?.length ? `Run the project's tests with run_tests first. These belong to the task: ${tests.names.join(', ')}` : "Run the project's tests with run_tests first, or set has_tests to false if it has none.";
+  }
+  return unproven.length ? `Name the test in proven_by, or use not_proven if there is none: ${unproven.map(c => c.criterion).join('; ')}` : null;
+}
+
 function taskTests(metadata) {
   const lines = [];
   if (metadata.build_command) lines.push(`It was built with: ${metadata.build_command}`);
@@ -208,7 +224,7 @@ async function verify({ db, task, agent, runner, version, dir, subscriptionId, r
   const runCheck = async input => {
     const checkStartedAt = Date.now();
     const done = runs.length;
-    const result = await runProjectTests(input, dir, runs, limitMs);
+    const result = await runProjectTests(input, dir, runs, limitMs - comparison.usedMs());
     const run = runs[done];
     if (run) run.before = await comparison.check(run);
     if (run?.before) {
@@ -221,7 +237,8 @@ async function verify({ db, task, agent, runner, version, dir, subscriptionId, r
     return result;
   };
 
-  for (let i = 0; i < runner.max_iterations; i++) {
+  let turns = 0;
+  for (; turns < runner.max_iterations; turns++) {
     if (Date.now() - startedAt > MAX_DURATION_MS) {
       sendToHumanAction(db, task, agent, `${resultSoFar()}The check took too long and was stopped.`);
       return;
@@ -262,16 +279,14 @@ async function verify({ db, task, agent, runner, version, dir, subscriptionId, r
         result = await runAction(input.action, input.params, task, agent);
       } else if (name === 'task_complete') {
         const criteria = cleanCriteria(input.criteria);
-        const hasTests = input.has_tests !== false || runs.some(run => run.kind === 'tests');
-        const unproven = hasTests ? criteria.filter(c => c.status === 'met' && !c.provenBy) : [];
-        const missing = !criteria.length ? 'Go through the requirements one at a time and list each of them in criteria.'
-          : input.has_tests !== false && !runs.some(run => run.kind === 'tests') ? "Run the project's tests with run_tests first, or set has_tests to false if it has none."
-          : unproven.length ? `Name the test in proven_by, or use not_proven if there is none: ${unproven.map(c => c.criterion).join('; ')}` : null;
+        const unanswered = unansweredCriteria(input.criteria);
+        const unproven = projectHasTests(task, input, runs) ? criteria.filter(c => c.status === 'met' && !c.provenBy) : [];
+        const missing = whatIsMissing({ task, input, runs, criteria, unanswered, unproven });
         if (missing && !askedAgain) {
           askedAgain = true;
           result = { error: missing };
-        } else if (!criteria.length) {
-          sendToHumanAction(db, task, agent, `${resultSoFar()}The agent did not say whether the requirements are met.`);
+        } else if (unanswered.length || !criteria.length) {
+          sendToHumanAction(db, task, agent, `${resultSoFar()}The agent did not say whether ${unanswered.length ? `these requirements are met: ${unanswered.join('; ')}` : 'the requirements are met'}.`);
           finished = true;
         } else {
           unproven.forEach(c => Object.assign(c, { status: 'not_proven', note: c.note || 'No test for this was named.' }));
@@ -285,7 +300,8 @@ async function verify({ db, task, agent, runner, version, dir, subscriptionId, r
     if (finished) return;
     messages.push({ role: 'user', content: answers });
   }
-  sendToHumanAction(db, task, agent, `${resultSoFar()}The agent stopped without a result. Start it again or check the task yourself.`);
+  const why = turns >= runner.max_iterations ? `used all its ${runner.max_iterations} turns` : 'stopped';
+  sendToHumanAction(db, task, agent, `${resultSoFar()}The agent ${why} without a result. Start it again or check the task yourself.`);
 }
 
 function settle({ db, task, agent, version, runs, input, criteria, files }) {
@@ -293,7 +309,8 @@ function settle({ db, task, agent, version, runs, input, criteria, files }) {
   const verdict = codeVerdict({
     runs,
     criteria,
-    hasTests: input.has_tests !== false || runs.some(run => run.kind === 'tests'),
+    hasTests: projectHasTests(task, input, runs),
+    needsBuild: !!metadataOf(task).build_command,
     testsTotal: input.tests_total,
     testsPassed: input.tests_passed,
     notRun: input.not_run,
