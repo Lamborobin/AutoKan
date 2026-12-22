@@ -1071,8 +1071,10 @@ async function runTests(task, agent, runner, subscriptionId, workDir, { isCopy, 
 // name the settled-action watchers already look for, so the run resolves promptly
 // and a human sees why. Worded to cover both causes, since the specific one is
 // already in the task log (an API error leaves its own note).
-function escalateStalled(task, agent, { resultPrefix = '' } = {}) {
-  sendToHumanAction(getDb(), task, agent, `${resultPrefix}The agent stopped without completing the task or asking for help. Check the task log, then start it again or decide what to do next.`);
+function escalateStalled(task, agent, { resultPrefix = '', allTurns = 0 } = {}) {
+  sendToHumanAction(getDb(), task, agent, allTurns
+    ? `The agent used all its ${allTurns} turns without finishing. Start it again, or make the task smaller.`
+    : `${resultPrefix}The agent stopped without completing the task or asking for help. Check the task log, then start it again or decide what to do next.`);
 }
 
 // ---------------------------------------------------------------------------
@@ -1212,7 +1214,8 @@ async function runProduceDocument(task, agent, runner) {
   const startedAt = Date.now();
   const MAX_DURATION_MS = 4 * 60 * 1000;
 
-  for (let i = 0; i < MAX_ITERATIONS && !completed; i++) {
+  let turns = 0;
+  for (; turns < MAX_ITERATIONS && !completed; turns++) {
     if (Date.now() - startedAt > MAX_DURATION_MS) {
       sendToHumanAction(db, task, agent, `Exceeded ${MAX_DURATION_MS / 1000}s without completing — likely a stuck generation or a task too large for one pass.`);
       completed = true; // a resolution, not a silent exit — see escalateStalled
@@ -1310,7 +1313,7 @@ async function runProduceDocument(task, agent, runner) {
   }
 
   // Fell out of the loop with no outcome tool called — do not leave this silent.
-  if (!completed) escalateStalled(task, agent);
+  if (!completed) escalateStalled(task, agent, { allTurns: turns >= MAX_ITERATIONS && MAX_ITERATIONS });
 }
 
 // ---------------------------------------------------------------------------
@@ -1398,6 +1401,13 @@ const VERIFYING_TOOLS = [
   ACTION_TOOL,
 ];
 
+function documentProblem(file, text) {
+  const name = path.basename(file || '') || 'the agent checked';
+  if (!text.trim()) return `The document ${name} is missing or empty, so it could not be checked.`;
+  if (text.length > DOCUMENT_MAX_CHARS) return `The document ${name} is too long to check in one run. Split it into parts, or check it yourself.`;
+  return null;
+}
+
 async function runVerifyDocument(task, agent, runner) {
   const db = getDb();
   const taskId = task.id;
@@ -1407,11 +1417,17 @@ async function runVerifyDocument(task, agent, runner) {
   const { subscriptionId, clientPath } = linkCheck;
 
   const producedPath = JSON.parse(task.metadata || '{}').produced_document_path;
-  const produced = producedPath && canReadForBoard(producedPath, clientPath) ? readFileFromDir(producedPath, PROJECT_ROOT) : '';
+  const readDocument = file => (canReadForBoard(file, clientPath) ? readFileFromDir(file, PROJECT_ROOT) : '');
+  const produced = producedPath ? readDocument(producedPath) : '';
   const systemPrompt = buildSystemPrompt(agent, runner, subscriptionId, task.project_id);
 
   const attempts = metadataOf(task).attempts?.[agent.id] || 0;
   patchMetadata(db, taskId, { verify_checks: [], verified_at: undefined });
+  const savedProblem = producedPath && documentProblem(producedPath, produced);
+  if (savedProblem) {
+    sendToHumanAction(db, task, agent, savedProblem);
+    return;
+  }
 
   const findDocument = produced
     ? 'The document is above.'
@@ -1435,13 +1451,15 @@ async function runVerifyDocument(task, agent, runner) {
   const messages = [{ role: 'user', content: initialPrompt }];
 
   let completed = false;
+  let askedAgain = false;
   const MAX_ITERATIONS = runner.max_iterations || 30;
   // Same wall-clock cap as produce_document — see its comment for why this needs to
   // stay in sync with benchmarkRunner.js's polling timeout.
   const startedAt = Date.now();
   const MAX_DURATION_MS = 3 * 60 * 1000;
 
-  for (let i = 0; i < MAX_ITERATIONS && !completed; i++) {
+  let turns = 0;
+  for (; turns < MAX_ITERATIONS && !completed; turns++) {
     if (Date.now() - startedAt > MAX_DURATION_MS) {
       sendToHumanAction(db, task, agent, `Exceeded ${MAX_DURATION_MS / 1000}s without completing — likely a stuck generation or a task too large for one pass.`);
       completed = true; // a resolution, not a silent exit — see escalateStalled
@@ -1503,14 +1521,25 @@ async function runVerifyDocument(task, agent, runner) {
           .filter(c => c && typeof c.item === 'string' && c.item.trim())
           .map(c => ({ item: c.item.trim(), passed: !!c.passed }));
         const failed = cleanChecks.filter(c => !c.passed).map(c => c.item);
-        patchMetadata(db, taskId, { verified_document_path: matched_path, verify_checks: cleanChecks, verified_at: new Date().toISOString() });
-        if (!block.input.passed) {
+        const text = readDocument(matched_path);
+        const incomplete = !cleanChecks.length ? 'List every criterion you checked in checks.'
+          : block.input.passed && !text.trim() ? `There is no document at ${matched_path}. Give the exact path of the document you checked.` : null;
+        if (incomplete && !askedAgain) {
+          askedAgain = true;
+          toolResults.push({ type: 'tool_result', tool_use_id: block.id, content: JSON.stringify({ error: incomplete }) });
+          continue;
+        }
+        const problem = !cleanChecks.length ? 'The agent did not say what it checked. Start it again, or check the document yourself.'
+          : block.input.passed && documentProblem(matched_path, text);
+        if (!problem) patchMetadata(db, taskId, { verified_document_path: matched_path, verify_checks: cleanChecks, verified_at: new Date().toISOString() });
+        if (problem) {
+          sendToHumanAction(db, task, agent, problem);
+        } else if (!block.input.passed) {
           sendBack(db, task, agent, { countAs: agent.id, action: 'verification_failed', feedback: { path: matched_path, summary, failed } });
         } else if (failed.length) {
           sendToHumanAction(db, task, agent, `The document was approved even though some checks failed: ${failed.join('; ')}. Decide whether it is right.`);
         } else {
           const reported = Array.isArray(block.input.missing_facts) ? block.input.missing_facts.filter(fact => typeof fact === 'string' && fact.trim()) : [];
-          const text = canReadForBoard(matched_path, clientPath) ? readFileFromDir(matched_path, PROJECT_ROOT) : '';
           const missing = reported.length ? reported : missingFacts(text);
           if (missing.length) sendToHumanAction(db, task, agent, `The document is right, but these facts are missing: ${missing.join('; ')}.`, { action: 'verification_passed' });
           else approveWork(db, task, agent, 'documents', { action: 'verification_passed', message: summary });
@@ -1542,7 +1571,7 @@ async function runVerifyDocument(task, agent, runner) {
   }
 
   // Fell out of the loop with no outcome tool called — do not leave this silent.
-  if (!completed) escalateStalled(task, agent);
+  if (!completed) escalateStalled(task, agent, { allTurns: turns >= MAX_ITERATIONS && MAX_ITERATIONS });
 }
 
 // ── Dispatch ─────────────────────────────────────────────────────────────────
