@@ -32,6 +32,7 @@ Verifies one task at code level after its code is in place, which normally means
 - Judges only whether the task is done as asked and the project still works, never code quality or style. ✓
 - Judges the code against the requirements, never how it looks. ✓
 - Cannot approve when the build failed, when a test failed because of the task, or when one of its own checks failed. ✓
+- Cannot give a verdict without an answer for every requirement, or approve without building a project the Coder has built. The agent is asked once more, then the task goes to Human Action. ✓
 - A fault that was there before the task never counts against the task. ✓
 - A requirement that does not apply to the project is reported as such and does not stop the task. ✓
 - A project without tests is still built and checked against the requirements, and the result says that there are no tests. ✓
