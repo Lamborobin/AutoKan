@@ -4,7 +4,6 @@ Planned but not built, in priority order.
 
 ## Next
 
-- **2026-12-15 — Fix the code against the role specs.** Take one role spec at a time, read all of it and compare it with the code. Anything that differs is a bug to fix.
 - **2026-12-15 — A person as verifier.** A person can verify by commenting and moving the task. Give them the same two choices a verifying agent has, Approve and Send back with feedback, so the feedback reaches the one who did the work and counts as an attempt.
 - **2026-12-15 — Start without a person.** A setting per board, off from the start, that starts the work when the Planner is done, with permissions set on the board.
 - **2026-12-15 — Remove the Regression Test Runner.** The Coder writes the test for a bug fix and the Code Verifier runs it. Agents that have the role today need another role or are removed, decided by a person.
