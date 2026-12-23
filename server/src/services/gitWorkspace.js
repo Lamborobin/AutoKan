@@ -2,7 +2,6 @@ const fs = require('fs');
 const path = require('path');
 const util = require('util');
 const { exec, execSync, execFileSync } = require('child_process');
-const { PROJECT_ROOT } = require('../utils/instructions');
 
 const execAsync = util.promisify(exec);
 
@@ -76,6 +75,7 @@ async function readBranches(task, repoPath, hasRemote) {
 function createWorktree(taskId, repoPath, branches) {
   const worktreePath = worktreePathFor(taskId, repoPath);
   if (fs.existsSync(worktreePath)) {
+    if (!detectRepo(worktreePath).isRepo) throw new Error(`The folder ${worktreePath} is left from an earlier run and is no longer a copy of the project. Save what you need from it, remove it and start the task again.`);
     console.log(`[AgentRunner] Worktree already exists: ${worktreePath}`);
     return worktreePath;
   }
@@ -97,6 +97,10 @@ function keepOnTaskBranch(workDir, branches) {
   return branches.own;
 }
 
+function uncommittedFiles(workDir) {
+  return gitIn(workDir)('status', '--porcelain').split('\n').filter(Boolean).map(line => line.trim().replace(/^\S+\s+/, ''));
+}
+
 function isOnRemote(workDir, branch) {
   try {
     const git = gitIn(workDir);
@@ -115,7 +119,7 @@ function renameBranch(repoPath, from, to) {
 
 function pushTargets(command) {
   const targets = [];
-  for (const [, rest] of command.matchAll(/\bgit(?:\s+-\S+(?:\s+[^\s-]\S*)?)*\s+push\b([^;&|\n]*)/g)) {
+  for (const [, rest] of command.matchAll(/\bgit(?:\.exe)?["']?(?:\s+-\S+(?:\s+[^\s-]\S*)?)*\s+push\b([^;&|\n]*)/gi)) {
     const words = rest.replace(/\d?>\S*/g, '').replace(/["']/g, '').split(/\s+/).filter(Boolean);
     const names = words.filter(word => !word.startsWith('-'));
     const refused = words.some(word => /^(--all|--mirror|--delete|--prune|--repo.*|-d|--branches)$/.test(word));
@@ -133,10 +137,16 @@ function pushTargets(command) {
 
 function removeWorktree(worktreePath, repoPath) {
   try {
-    execSync(`git worktree remove --force "${worktreePath}"`, { cwd: repoPath || PROJECT_ROOT, stdio: 'pipe' });
+    execSync(`git worktree remove --force "${worktreePath}"`, { cwd: repoPath, stdio: 'pipe' });
     console.log(`[AgentRunner] Removed worktree: ${worktreePath}`);
   } catch (err) {
     console.error(`[AgentRunner] Failed to remove worktree ${worktreePath}:`, err.message);
+  }
+  try {
+    fs.rmSync(worktreePath, { recursive: true, force: true });
+    execSync('git worktree prune', { cwd: repoPath, stdio: 'pipe' });
+  } catch (err) {
+    console.error(`[AgentRunner] Failed to clean up ${worktreePath}:`, err.message);
   }
 }
 
@@ -211,14 +221,7 @@ async function checkoutForTesting(task, repoPath) {
 }
 
 function removeTestCheckout(dir, repoPath) {
-  if (!fs.existsSync(dir)) return;
-  removeWorktree(dir, repoPath);
-  try {
-    fs.rmSync(dir, { recursive: true, force: true });
-    execSync('git worktree prune', { cwd: repoPath, stdio: 'pipe' });
-  } catch (err) {
-    console.error(`[AgentRunner] Failed to clean up ${dir}:`, err.message);
-  }
+  if (fs.existsSync(dir)) removeWorktree(dir, repoPath);
 }
 
 function saveNewTests(task, checkout, files) {
@@ -231,4 +234,4 @@ function saveNewTests(task, checkout, files) {
   if (head !== checkout.commit) git('branch', '-f', checkout.branch, head);
 }
 
-module.exports = { checkoutVersion, findMergedVersion, changesBetween, filesChangedBetween, detectRepo, worktreePathFor, taskBranch, currentBranch, readBranches, createWorktree, keepOnTaskBranch, isOnRemote, renameBranch, pushTargets, removeWorktree, checkoutForTesting, removeTestCheckout, saveNewTests };
+module.exports = { checkoutVersion, findMergedVersion, changesBetween, filesChangedBetween, detectRepo, worktreePathFor, taskBranch, currentBranch, readBranches, createWorktree, keepOnTaskBranch, uncommittedFiles, isOnRemote, renameBranch, pushTargets, removeWorktree, checkoutForTesting, removeTestCheckout, saveNewTests };

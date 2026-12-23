@@ -22,6 +22,7 @@ Writes code in the board's codebase, on the branch set for the task, and deliver
 | Done, in a folder without git | Verifying, to be checked at once. With "Review before verifying" on → Human Action ✓ |
 | Build fails | Back to the Coder with the error. The third time → Human Action ✓ |
 | Its tests fail | The same as when the build fails ✓ |
+| Its work is not committed | The same as when the build fails ✓ |
 | Build tool is not installed on the machine | Human Action, saying which one ✓ |
 | Asks for help | Human Action with its reason ✓ |
 
@@ -36,6 +37,7 @@ Writes code in the board's codebase, on the branch set for the task, and deliver
 - Work sent back after the merge is done on a new branch from the target branch, with a new PR. ✓
 - A project without a build step is not built, and the log says so. ✓
 - A build may take 10 minutes (`max_build_minutes`). ✓
+- A command the agent runs itself may take one minute. Then it is stopped, and the agent is told. ✓
 - Its requirements are the task's own and the rules in the board context that the change touches. ✓
 - Writes or updates code tests that prove every requirement, except what can only be seen in the running app. Runs them and fixes until they pass. A bug fix gets a test that catches the bug. ✓
 - Runs only the tests for its own change, never end-to-end or system tests. ✓
