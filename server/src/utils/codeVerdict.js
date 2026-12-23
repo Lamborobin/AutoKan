@@ -8,6 +8,12 @@ function cleanCriteria(criteria) {
     .map(c => ({ criterion: c.criterion.trim(), status: c.status, note: String(c.note || '').trim(), provenBy: String(c.proven_by || '').trim() }));
 }
 
+function unansweredCriteria(criteria) {
+  return (Array.isArray(criteria) ? criteria : [])
+    .filter(c => typeof c?.criterion === 'string' && c.criterion.trim() && !STATUSES.includes(c.status))
+    .map(c => c.criterion.trim());
+}
+
 const listed = items => items.map(c => (c.note ? `${c.criterion} (${c.note})` : c.criterion));
 
 function criteriaCount(criteria, hasTests) {
@@ -22,7 +28,7 @@ function criteriaCount(criteria, hasTests) {
   return `${met} of ${criteria.length} requirements are met, ${rest.join(', ')}.`;
 }
 
-function codeVerdict({ runs, criteria, hasTests, testsTotal, testsPassed, notRun, requirementProblem }) {
+function codeVerdict({ runs, criteria, hasTests, testsTotal, testsPassed, notRun, requirementProblem, needsBuild }) {
   const current = runs.filter(run => !run.replaced);
   const tests = current.filter(run => run.kind === 'tests');
   const lines = current.map(describeRun);
@@ -43,6 +49,7 @@ function codeVerdict({ runs, criteria, hasTests, testsTotal, testsPassed, notRun
   const stuck = (details, short) => ({ result: 'stuck', results: text, text: `${text} ${details}`.trim(), short });
 
   if (unfinished.length) return stuck('', unfinished.map(describeRun).join(' '));
+  if (needsBuild && !current.some(run => run.kind === 'build')) return stuck('The project was not built.', 'The project was not built, so the task could not be checked.');
   if (hasTests && (!tests.length || testsTotal === 0)) return stuck('No tests were run.', 'No tests were run, so the task could not be checked.');
   if (requirementProblem) {
     const problem = `The requirement does not agree with the project: ${requirementProblem}`;
@@ -63,4 +70,4 @@ function codeVerdict({ runs, criteria, hasTests, testsTotal, testsPassed, notRun
   return { result: 'passed', results, text: results };
 }
 
-module.exports = { STATUSES, cleanCriteria, codeVerdict };
+module.exports = { STATUSES, cleanCriteria, unansweredCriteria, codeVerdict };

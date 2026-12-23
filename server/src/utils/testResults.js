@@ -4,6 +4,7 @@ const minutes = ms => {
 };
 
 function describeRun(run) {
+  if (run.noTime) return `${run.label} could not run: the time for tests was used up, so there is no result.`;
   if (run.timedOut) return `${run.label} ${run.kind === 'build' ? 'was' : 'were'} stopped after ${minutes(run.limitMs)}, so there is no result.`;
   if (run.missing) return `${run.label} could not run: ${run.missing} is not installed on this machine.`;
   if (run.setupFailed) return `${run.label} could not run: the project's packages could not be installed.`;

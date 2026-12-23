@@ -115,6 +115,8 @@ function clipTestOutput(output) {
 
 const TEST_ENV = { CI: 'true' };
 
+const runLabel = label => String(label || 'Tests').trim().replace(/[.:]+$/, '');
+
 async function runProjectTests(input, workDir, runs, limitMs) {
   const { label, command, setup, folder = '.', max_minutes, kind = 'tests' } = input;
   const cwd = path.resolve(workDir, folder);
@@ -125,9 +127,12 @@ async function runProjectTests(input, workDir, runs, limitMs) {
   if (blocked) return { error: `BLOCKED: ${blocked}` };
 
   const left = limitMs - runs.reduce((sum, run) => sum + run.usedMs, 0);
-  if (left <= 0) return { error: 'The time for running tests is used up. Finish with task_complete.' };
+  if (left <= 0) {
+    runs.push({ label: runLabel(label), command, cwd, kind, folder, timedOut: true, noTime: true, usedMs: 0 });
+    return { error: 'The time for running tests is used up. Finish with task_complete.' };
+  }
   const allowed = max_minutes > 0 ? Math.min(max_minutes * 60000, left) : left;
-  const run = { label: String(label || 'Tests').trim().replace(/[.:]+$/, ''), command, cwd, kind, folder, setup: setup?.trim() || undefined, limitMs: allowed };
+  const run = { label: runLabel(label), command, cwd, kind, folder, setup: setup?.trim() || undefined, limitMs: allowed };
   const startedAt = Date.now();
   let result = setup?.trim() ? await runCommand(setup, cwd, allowed, TEST_ENV) : { success: true };
   if (!result.success) run.setupFailed = true;

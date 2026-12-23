@@ -168,6 +168,19 @@ function checkoutVersion(task, repoPath, commit, name) {
   return addCheckout(`${worktreePathFor(task.id, repoPath)}-${name}`, repoPath, commit);
 }
 
+function versionBeforeMerge(git, read, mergedCommit, tips) {
+  const subjects = (...range) => git('log', '--format=%s', ...range).split('\n').filter(Boolean);
+  const isMergeCommit = !!read(`${mergedCommit}^2`);
+  for (const tip of isMergeCommit ? [] : tips) {
+    try {
+      const own = subjects('--no-merges', `${git('merge-base', tip, mergedCommit)}..${tip}`);
+      const landed = subjects('-n', String(own.length), mergedCommit);
+      if (own.length > 1 && own.join('\n') === landed.join('\n')) return read(`${mergedCommit}~${own.length}`);
+    } catch {}
+  }
+  return read(`${mergedCommit}^1`);
+}
+
 async function findMergedVersion(task, repoPath) {
   const repo = detectRepo(repoPath);
   if (!repo.isRepo) return null;
@@ -179,10 +192,12 @@ async function findMergedVersion(task, repoPath) {
   const commit = (repo.hasRemote && read(`refs/remotes/origin/${branch}`)) || read(`refs/heads/${branch}`) || read('HEAD');
   if (!commit) throw new Error(`the branch ${branch} could not be found.`);
   const mergedCommit = (merged?.commit && read(merged.commit)) || null;
-  const before = (task_base && read(task_base)) || (mergedCommit && read(`${mergedCommit}^1`)) || null;
+  if (merged?.commit && !mergedCommit) throw new Error('the merged code could not be fetched. Check that the project can be reached, then start the task again.');
   const own = taskBranch(task);
-  const ownTip = read(`refs/heads/${own}`) || read(`refs/remotes/origin/${own}`);
-  let isMerged = !!mergedCommit;
+  const tips = [read(`refs/heads/${own}`), read(`refs/remotes/origin/${own}`)].filter(Boolean);
+  const [ownTip] = tips;
+  const before = (task_base && read(task_base)) || (mergedCommit && versionBeforeMerge(git, read, mergedCommit, tips)) || null;
+  let isMerged = !!merged;
   if (!isMerged && ownTip) {
     try { git('merge-base', '--is-ancestor', ownTip, commit); isMerged = true; } catch {}
   }

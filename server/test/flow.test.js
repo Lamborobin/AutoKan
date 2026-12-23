@@ -435,3 +435,92 @@ test('a person can run the last check again', async () => {
   assert.deepStrictEqual([status, body.column_id], [200, 'col_verifying']);
   assert.strictEqual((await settled(id, ['col_done', 'col_humanaction'])).column_id, 'col_done');
 });
+
+test('code that could not be fetched after the merge goes to a person, not back to the Coder', async () => {
+  const merged = mergedChange({ 'b.txt': 'x' });
+  const metadata = JSON.stringify({ merged: { branch: 'master', commit: '1'.repeat(40) } });
+  const { task, calls } = await app.run('flow_notfetched', 'perm_code_verifier', [checks, judged('not_met')], { fields: { ...merged.fields, metadata } });
+  assert.match(task.human_action_reason, /merged code could not be fetched/);
+  assert.strictEqual(calls.length, 0);
+});
+
+test('a PR merged with rebase is compared with the version before all its commits', async () => {
+  remoteRepo();
+  const id = 'flow_rebase';
+  git(`checkout -q -b feature/${id}`);
+  writeFiles({ 'add.js': 'module.exports = 2;' });
+  git('commit -q -a -m first');
+  writeFiles({ 'b.txt': 'x' });
+  git('add -A');
+  git('commit -q -m second');
+  git('checkout -q master');
+  writeFiles({ 'other.txt': 'x' });
+  git('add -A');
+  git('commit -q -m other');
+  git(`cherry-pick master..feature/${id}`);
+  git('push -q origin master');
+  const metadata = JSON.stringify({ merged: { branch: 'master', commit: git('rev-parse HEAD') } });
+  const run = await app.run(id, 'perm_code_verifier', [checks, judged()], { fields: { metadata } });
+  assert.strictEqual(outcomeOf(run), 'tests_failed', run.task.human_action_reason);
+  assert.ok(run.message.includes('module.exports = 2') && run.message.includes('b.txt') && !run.message.includes('b/other.txt'));
+});
+
+test('a project with a build step is not approved without a build', async () => {
+  const change = mergedChange({ 'b.txt': 'x' });
+  const metadata = JSON.stringify({ ...JSON.parse(change.fields.metadata), build_command: 'node build.js' });
+  const run = await app.run('flow_nobuild', 'perm_code_verifier', [[checks[1]], judged(), judged()], { fields: { metadata } });
+  assert.match(run.results(2)[0].error, /run_build/);
+  assert.match(run.task.human_action_reason, /was not built/);
+});
+
+test('tests that belong to the task cannot be left out by saying there are none', async () => {
+  const change = mergedChange({ 'b.txt': 'x' });
+  const metadata = JSON.stringify({ ...JSON.parse(change.fields.metadata), tests: { command: 'node test.js', names: ['test.js'] } });
+  const none = judged('not_proven', { has_tests: false });
+  const run = await app.run('flow_hidden', 'perm_code_verifier', [none, none], { fields: { metadata } });
+  assert.match(run.task.human_action_reason, /No tests were run/);
+});
+
+test('a requirement without a valid answer is asked about again and never left out', async () => {
+  const criteria = [{ criterion: 'It adds', status: 'met', proven_by: 'test.js' }, { criterion: 'IT ROUNDS', status: 'partly' }];
+  const half = judged('met', { criteria });
+  const run = await app.run('flow_partly', 'perm_code_verifier', [checks, half, half], mergedChange({ 'b.txt': 'x' }));
+  assert.match(run.results(2)[0].error, /IT ROUNDS/);
+  assert.match(run.task.human_action_reason, /did not say whether.*IT ROUNDS/);
+});
+
+test('the time for tests counts the runs on the version before, and tests without time have no result', async () => {
+  const runner = require('../src/seed/runners.json').runners.find(r => r.capability === 'perm_code_verifier');
+  const limit = runner.max_test_minutes;
+  runner.max_test_minutes = 2.5 / 60;
+  try {
+    const slowRed = 'setTimeout(() => process.exit(1), 1500)';
+    const run = await app.run('flow_time', 'perm_code_verifier', [
+      [use('run_tests', { label: 'All tests', command: 'node slow.js' })], [use('run_tests', { label: 'Other tests', command: 'node test.js' })], judged(),
+    ], mergedChange({ 'b.txt': 'x' }, { ...FILES, 'slow.js': slowRed }));
+    assert.match(run.task.human_action_reason, /Other tests could not run: the time for tests was used up/);
+  } finally {
+    runner.max_test_minutes = limit;
+  }
+});
+
+test('a Code Verifier that uses all its turns says so, with the test result', async () => {
+  const { task, calls } = await app.run('flow_verifyturns', 'perm_code_verifier', [checks, [use('read_file', { path: 'add.js' })]], mergedChange({ 'b.txt': 'x' }));
+  assert.strictEqual(calls.length, 30);
+  assert.match(task.human_action_reason, /All tests: passed\. The agent used all its 30 turns/);
+});
+
+test('work sent back after a merge that could not be read starts on a new branch', async () => {
+  remoteRepo();
+  const id = 'flow_squash';
+  git(`checkout -q -b feature/${id}`);
+  writeFiles({ 'b.txt': 'x' });
+  git('add -A');
+  git('commit -q -m work');
+  git('checkout -q master');
+  git(`merge -q --squash feature/${id}`);
+  git('commit -q -m squashed');
+  git('push -q origin master');
+  await app.run(id, 'perm_code_verifier', [checks, judged('not_met')], { fields: { metadata: JSON.stringify({ merged: { branch: 'master', commit: null } }) } });
+  assert.strictEqual(metaOf(id).merged?.branch, 'master');
+});
