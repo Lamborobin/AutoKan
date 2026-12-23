@@ -62,6 +62,16 @@ function sendToHumanAction(db, task, agent, reason, { action = 'human_action_req
   broadcastTask(db, task.id);
 }
 
+function resetInterruptedPlanning(db) {
+  const tasks = db.prepare("SELECT * FROM tasks WHERE column_id = 'col_backlog' AND pm_approval_status IN ('pending', 'questioning') AND pm_pending_question IS NULL AND archived_at IS NULL").all();
+  for (const task of tasks) {
+    db.prepare('UPDATE tasks SET pm_approval_status = NULL WHERE id = ?').run(task.id);
+    if (!task.description?.trim()) continue;
+    db.prepare('UPDATE tasks SET assigned_agent_id = NULL WHERE id = ?').run(task.id);
+    sendToHumanAction(db, task, task.assigned_agent_id && { id: task.assigned_agent_id }, 'The server restarted while the task was being planned. Move it to Backlog and assign the Planner again to continue.');
+  }
+}
+
 function handOver(db, task, owner, title, text) {
   broadcastTask(db, task.id);
   if (isBenchmark(db, task) || isStopped()) return;
@@ -167,4 +177,4 @@ function feedbackText(feedback) {
   return ['## The last version was not approved', feedback.summary, ...(feedback.failed || []).map(item => `- Not met: ${item}`), ...(feedback.files?.length ? [`Files changed for this task so far: ${feedback.files.join(', ')}`] : [])].join('\n');
 }
 
-module.exports = { MAX_ATTEMPTS, KINDS, REVIEW, APPROVE, metadataOf, patchMetadata, addLog, moveTo, parseFlowSettings, sendToHumanAction, sendToVerifying, sendBack, approveWork, feedbackText };
+module.exports = { MAX_ATTEMPTS, KINDS, REVIEW, APPROVE, metadataOf, patchMetadata, addLog, moveTo, parseFlowSettings, sendToHumanAction, resetInterruptedPlanning, sendToVerifying, sendBack, approveWork, feedbackText };

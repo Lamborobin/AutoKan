@@ -2,6 +2,7 @@ const { test, before, after } = require('node:test');
 const assert = require('node:assert');
 const express = require('express');
 const { personHeaders, start, use, newProject } = require('./helpers');
+const { resetInterruptedPlanning } = require('../src/services/taskFlow');
 
 const item = (text, resolved = false) => ({ item: text, resolved });
 const many = resolved => Array.from({ length: 25 }, (_, i) => item(`Decision ${i + 1}`, resolved));
@@ -70,6 +71,47 @@ test('creating a task with the Planner starts it, but not without a description'
   assert.strictEqual(taskOf(created.id).pm_approval_status, 'questioning');
   const empty = (await call('POST', '/tasks', base)).body;
   await turn({ ...run, id: empty.id }, 2);
+  assert.deepStrictEqual([empty.is_locked, empty.pm_approval_status], [false, null]);
+});
+
+test('a task without a description is not locked, and starts when it gets one', async () => {
+  const run = await plan([[ask()]]);
+  const base = { title: 'New', project_id: 'prj_a1b2c3d4' };
+  const created = (await call('POST', '/tasks', { ...base, assigned_agent_id: planner() })).body;
+  const assigned = (await call('POST', '/tasks', base)).body;
+  assert.strictEqual((await call('PATCH', `/tasks/${assigned.id}`, { assigned_agent_id: planner() })).body.is_locked, false);
+  await turn({ ...run, id: assigned.id }, 1);
+  let count = 1;
+  for (const { id } of [created, assigned]) {
+    assert.strictEqual((await call('PATCH', `/tasks/${id}`, { description: 'What it is about' })).body.is_locked, true);
+    await turn({ ...run, id }, ++count);
+    assert.strictEqual(taskOf(id).pm_pending_question, 'Who is it for?');
+    await call('PATCH', `/tasks/${id}`, { description: 'Something else' });
+    await turn({ ...run, id }, count);
+  }
+  const nobody = (await call('POST', '/tasks', base)).body;
+  await call('PATCH', `/tasks/${nobody.id}`, { description: 'Nobody plans it' });
+  await turn({ ...run, id: nobody.id }, count);
+});
+
+test('planning that a server restart cut off goes to a person, and can be started again', async () => {
+  const run = await plan([[ask()], [approve()]]);
+  const waiting = await plan([[ask()]]);
+  app.db.prepare('UPDATE tasks SET pm_pending_question = NULL WHERE id = ?').run(run.id);
+  app.db.prepare("INSERT INTO tasks (id, title, column_id, project_id, assigned_agent_id, pm_approval_status) VALUES ('task_no_text', 'New', 'col_backlog', 'prj_a1b2c3d4', ?, 'pending')").run(planner());
+  const moved = await plan([[ask()]]);
+  await call('POST', `/tasks/${moved.id}/move`, { column_id: 'col_inprogress' });
+  app.db.prepare('UPDATE tasks SET pm_pending_question = NULL WHERE id = ?').run(moved.id);
+  resetInterruptedPlanning(app.db);
+  assert.strictEqual(taskOf(moved.id).column_id, 'col_inprogress');
+  const task = taskOf(run.id);
+  assert.deepStrictEqual([task.column_id, task.assigned_agent_id, task.pm_approval_status], ['col_humanaction', null, null]);
+  assert.match(task.human_action_reason, /server restarted/);
+  assert.strictEqual(taskOf(waiting.id).pm_pending_question, 'Who is it for?');
+  assert.deepStrictEqual([taskOf('task_no_text').column_id, taskOf('task_no_text').pm_approval_status], ['col_backlog', null]);
+  await call('POST', `/tasks/${run.id}/move`, { column_id: 'col_backlog' });
+  const again = await app.run(run.id, 'perm_planning', [[approve()]], { fields: { pm_approval_status: 'pending' } });
+  assert.match(again.message, /I asked: Who is it for\?/);
 });
 
 test('a turn has one outcome, and a question goes before an approval', async () => {
@@ -200,6 +242,15 @@ test('taking the Planner off unlocks the task, and putting it back continues', a
   await call('PATCH', `/tasks/${run.id}`, { assigned_agent_id: planner() });
   assert.match(await turn(run, 2), /I asked: Who is it for\?/);
   assert.strictEqual(taskOf(run.id).pm_approval_status, 'approved');
+});
+
+test('a bypass also clears a split or an abandon that waits for an answer', async () => {
+  for (const [step, route] of [[split('First', 'Second'), 'split'], [abandon, 'abandon']]) {
+    const run = await plan([[step]]);
+    await call('POST', `/tasks/${run.id}/bypass_pm`);
+    assert.strictEqual(metaOf(run.id)[`${route}_proposal`], undefined);
+    assert.strictEqual((await call('POST', `/tasks/${run.id}/${route}`, { accept: true })).status, 400);
+  }
 });
 
 test('the old ways to act as the Planner are gone', async () => {

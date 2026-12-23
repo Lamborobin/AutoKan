@@ -256,8 +256,9 @@ export default function TaskDetail() {
   async function saveDescription() {
     const v = descriptionDraft.trim();
     if (v === (task.description || '')) { setEditingDescription(false); return; }
-    await tasksApi.update(task.id, { description: v || null });
-    setTask(t => ({ ...t, description: v || null }));
+    const updated = await tasksApi.update(task.id, { description: v || null });
+    setTask(t => ({ ...t, ...updated }));
+    if (!task.pm_approval_status && updated.pm_approval_status) setAgentThinking(true);
     setEditingDescription(false);
   }
 

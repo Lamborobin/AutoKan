@@ -18,7 +18,7 @@ Makes a task clear enough that work can start without guessing.
 | Abandon | Waiting for abandon/keep. Abandon: archived with the reason. Keep: planning continues ✓ |
 
 ## Rules
-- Does not run if the task has no description or is approved. ✓
+- Does not run if the task has no description or is approved. A task without a description is not locked, and planning starts when it gets one. ✓
 - Runs again when the human answers, ticks the last open checklist item, or rejects the approval. ✓
 - A reply in plain text with no outcome counts as a question. ✓
 - The checklist never has more than 20 items. ✓
@@ -36,5 +36,5 @@ Makes a task clear enough that work can start without guessing.
 - notify_all ✓
 
 ## On error
-- Server error, time limit, cost cap or an empty answer: planning is reset, the Planner is unassigned, and the task goes to Human Action with the reason. ✓
+- Server error, server restart, time limit, cost cap or an empty answer: planning is reset, the Planner is unassigned, and the task goes to Human Action with the reason. ✓
 - An error after an outcome was saved only adds a note; the outcome stands. ✓

@@ -46,6 +46,8 @@ function logAssignedUser(db, task, userId, actor, byUserId) {
   if (userId !== byUserId) createNotification(userId, 'task_assigned', 'Task assigned to you', `"${task.title}"`, `?task=${task.id}`);
 }
 
+const hasText = value => !!value?.trim();
+
 // Helper: task is locked when it has a PM planning process underway and not yet fully approved
 function isTaskLocked(task) {
   return task.pm_approval_status != null &&
@@ -189,7 +191,7 @@ router.post('/', requirePermission('task:create'), (req, res) => {
   // If a planning-capable agent is assigned at creation time in Backlog, auto-request planning review
   let pmReviewStatus = null;
   const createCapabilities = getAgentCapabilities(assigned_agent_id, db);
-  if (column_id === 'col_backlog' && assigned_agent_id && createCapabilities.includes('perm_planning')) {
+  if (column_id === 'col_backlog' && assigned_agent_id && createCapabilities.includes('perm_planning') && hasText(description)) {
     pmReviewStatus = 'pending';
   }
 
@@ -318,8 +320,10 @@ router.patch('/:id', requirePermission('task:update'), (req, res) => {
   // what the NEW capability can actually do, so moving a task from Coder to Tester
   // silently drops pr_create/pr_merge rather than leaving a stale grant behind.
   let shouldTrigger = false;
-  if (req.body.assigned_agent_id !== undefined) {
-    const newAgentId = req.body.assigned_agent_id;
+  const plannedText = allowed.description !== undefined ? allowed.description : task.description;
+  const firstDescription = !hasText(task.description) && hasText(plannedText);
+  if (req.body.assigned_agent_id !== undefined || firstDescription) {
+    const newAgentId = req.body.assigned_agent_id !== undefined ? req.body.assigned_agent_id : task.assigned_agent_id;
     const capabilities = getAgentCapabilities(newAgentId, db);
 
     const existing = enabledList(db.prepare('SELECT allowed_effects FROM tasks WHERE id = ?').get(task.id));
@@ -340,7 +344,7 @@ router.patch('/:id', requirePermission('task:update'), (req, res) => {
       db.prepare('UPDATE tasks SET pm_approval_status = NULL, human_approval_status = NULL, pm_pending_question = NULL, pm_checklist = NULL, metadata = ? WHERE id = ?')
         .run(JSON.stringify(metadata), task.id);
     }
-    if (task.column_id === 'col_backlog' && isPlanner && task.pm_approval_status !== 'approved' && !task.pm_pending_question) {
+    if (task.column_id === 'col_backlog' && isPlanner && hasText(plannedText) && task.pm_approval_status !== 'approved' && !task.pm_pending_question) {
       db.prepare(`UPDATE tasks SET pm_approval_status = COALESCE(pm_approval_status, 'pending') WHERE id = ?`).run(task.id);
       db.prepare(`INSERT INTO task_logs (id, task_id, agent_id, action, message) VALUES (?, ?, ?, ?, ?)`)
         .run(uuidv4(), task.id, agentId, 'pm_review_requested', 'PM review automatically requested on assignment');
@@ -1038,6 +1042,7 @@ router.post('/:id/bypass_pm', attachAgent, (req, res) => {
   const working = workingAgent(task, db);
   if (working) return res.status(409).json({ error: `${working} is working on this task. Stop it first.` });
 
+  patchMetadata(db, task.id, { split_proposal: undefined, abandon_proposal: undefined });
   db.prepare(`
     UPDATE tasks
     SET pm_approval_status = 'approved', human_approval_status = 'approved',
