@@ -24,9 +24,11 @@ Checks a finished document against the board's document standard and the task's 
 - Never changes the document. ✓
 - Judges only against the standard and the criteria, not taste. ✓
 - A document with a failed check is never approved. If the agent approves it anyway, the task goes to Human Action with the failed checks. ✓
+- Cannot give a verdict without saying what it checked, or approve a document that cannot be read. The agent is asked once more, then the task goes to Human Action. ✓
 
 ## Allowed actions
 - notify_all ✓
 
 ## On error
+- The document is too long to check in one run: Human Action, saying so. ✓
 - Stops without an outcome, turn limit, time limit, cost cap or server error: Human Action. ✓
